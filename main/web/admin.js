@@ -1,0 +1,250 @@
+/* Management page logic. Everything goes through the device's HTTP API; the
+ * admin token, when set, is sent as the X-Admin-Token header. */
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var tokenKey = 'pb_admin_token';
+  var cfgCache = null;
+
+  function token() { return localStorage.getItem(tokenKey) || ''; }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = opts.headers || {};
+    if (token()) { headers['X-Admin-Token'] = token(); }
+    opts.headers = headers;
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        if (!res.ok) {
+          var msg = (data && (data.error || data.message)) || ('HTTP ' + res.status);
+          throw new Error(msg);
+        }
+        return data;
+      });
+    });
+  }
+
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { t.hidden = true; }, 3000);
+  }
+
+  // ------------------------------------------------------------- status ----
+  function refreshStatus() {
+    api('/api/status').then(function (st) {
+      var dl = $('statusKv');
+      dl.innerHTML = '';
+      var rows = [
+        ['固件版本', st.device.version],
+        ['运行分区', st.device.partition],
+        ['上次 OTA', st.device.ota],
+        ['运行时长', Math.round(st.device.uptimeMs / 1000) + ' 秒'],
+        ['空闲内存', Math.round(st.device.freeHeap / 1024) + ' KB'],
+        ['在线客户端', st.device.clients],
+        ['Wi-Fi', st.wifi.state + '  ' + (st.wifi.ip || '')],
+        ['信号', st.wifi.rssi ? st.wifi.rssi + ' dBm' : '-'],
+        ['房间', (st.roomList || []).length + ' / ' + (cfgCache ? cfgCache.table.max_rooms : '?')]
+      ];
+      rows.forEach(function (r) {
+        var dt = document.createElement('dt');
+        dt.textContent = r[0];
+        var dd = document.createElement('dd');
+        dd.textContent = r[1] === undefined || r[1] === null ? '-' : String(r[1]);
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      });
+      $('footVersion').textContent = '固件 ' + st.device.version;
+    }).catch(function (e) { toast('读取状态失败：' + e.message); });
+  }
+
+  // ------------------------------------------------------------- config ----
+  function fillConfig(cfg) {
+    cfgCache = cfg;
+    $('wifiSsid').value = cfg.wifi.ssid || '';
+    $('apFallback').checked = !!cfg.wifi.ap_fallback;
+    $('apSsid').value = cfg.wifi.ap_ssid || '';
+    $('maxRooms').value = String(cfg.table.max_rooms || 2);
+    $('turnSeconds').value = cfg.table.turn_seconds || 30;
+    (cfg.table.stakes || []).forEach(function (v, i) {
+      var el = $('stake' + i);
+      if (el) { el.value = v; }
+    });
+    $('robotsEnabled').checked = !!cfg.table.robots_enabled;
+    $('robotConfirm').checked = !!cfg.table.robot_confirm_required;
+
+    var games = $('gameGrid');
+    games.innerHTML = '';
+    [['doudizhu', '斗地主'], ['paodekuai', '跑得快'], ['zhajinhua', '炸金花'],
+     ['guandan', '掼蛋'], ['mahjong', '四川麻将']].forEach(function (g) {
+      var label = document.createElement('label');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.game = g[0];
+      cb.checked = !!(cfg.games && cfg.games[g[0]]);
+      var span = document.createElement('span');
+      span.textContent = g[1];
+      label.appendChild(cb);
+      label.appendChild(span);
+      games.appendChild(label);
+    });
+  }
+
+  function loadConfig() {
+    api('/api/config').then(function (data) {
+      fillConfig(data.config);
+      refreshStatus();
+    }).catch(function (e) { toast('读取配置失败：' + e.message); });
+  }
+
+  function saveConfig() {
+    var cfg = cfgCache;
+    if (!cfg) { toast('配置尚未加载'); return; }
+    var pw = $('wifiPassword').value;
+    var tk = $('adminToken').value;
+
+    var body = {
+      version: cfg.version,
+      wifi: {
+        ssid: $('wifiSsid').value.trim(),
+        hostname: cfg.wifi.hostname,
+        ap_fallback: $('apFallback').checked,
+        ap_ssid: $('apSsid').value.trim()
+      },
+      table: {
+        stakes: [
+          +$('stake0').value, +$('stake1').value,
+          +$('stake2').value, +$('stake3').value
+        ],
+        robots_enabled: $('robotsEnabled').checked,
+        robot_confirm_required: $('robotConfirm').checked,
+        robot_fill_delay_s: cfg.table.robot_fill_delay_s,
+        max_rooms: +$('maxRooms').value,
+        turn_seconds: +$('turnSeconds').value,
+        strict_rules: $('strictRules').checked
+      },
+      games: {}
+    };
+    if (pw) { body.wifi.password = pw; }
+    if (tk) { body.table.admin_token = tk; }
+    document.querySelectorAll('#gameGrid input[data-game]').forEach(function (cb) {
+      body.games[cb.dataset.game] = cb.checked;
+    });
+
+    api('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function () {
+      if (tk) {
+        localStorage.setItem(tokenKey, tk);
+        $('adminToken').value = '';
+      }
+      $('wifiPassword').value = '';
+      toast('配置已保存');
+      loadConfig();
+    }).catch(function (e) { toast('保存失败：' + e.message); });
+  }
+
+  // --------------------------------------------------------------- wifi ----
+  function scanWifi() {
+    var ul = $('scanList');
+    ul.innerHTML = '<li>扫描中…</li>';
+    api('/api/wifi/scan').then(function (data) {
+      ul.innerHTML = '';
+      var nets = (data && data.networks) || [];
+      if (!nets.length) {
+        ul.innerHTML = '<li>没有发现网络</li>';
+        return;
+      }
+      nets.forEach(function (n) {
+        var li = document.createElement('li');
+        var a = document.createElement('span');
+        a.textContent = (n.ssid || '(隐藏)');
+        var b = document.createElement('span');
+        b.textContent = n.rssi + ' dBm' + (n.secure ? ' 🔒' : '');
+        li.appendChild(a);
+        li.appendChild(b);
+        li.onclick = function () { $('wifiSsid').value = n.ssid || ''; };
+        ul.appendChild(li);
+      });
+    }).catch(function (e) {
+      ul.innerHTML = '';
+      toast('扫描失败：' + e.message);
+    });
+  }
+
+  // ---------------------------------------------------------------- ota ----
+  function uploadOta() {
+    var file = $('otaFile').files[0];
+    if (!file) { return; }
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/ota');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (token()) { xhr.setRequestHeader('X-Admin-Token', token()); }
+
+    xhr.upload.onprogress = function (ev) {
+      if (ev.lengthComputable) {
+        var pct = Math.round(ev.loaded / ev.total * 100);
+        $('otaBar').style.width = pct + '%';
+        $('otaHint').textContent = '上传中 ' + pct + '%';
+      }
+    };
+    xhr.onload = function () {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        $('otaHint').textContent = '上传完成，设备正在重启…';
+        toast('固件已写入，设备即将重启');
+      } else {
+        $('otaHint').textContent = '更新失败：' + xhr.responseText;
+        toast('OTA 失败');
+      }
+    };
+    xhr.onerror = function () {
+      $('otaHint').textContent = '连接中断（设备可能已重启）';
+    };
+    xhr.send(file);
+    $('btnOta').disabled = true;
+    $('otaHint').textContent = '上传中…';
+  }
+
+  // --------------------------------------------------------------- wiring ----
+  function bind() {
+    $('adminToken').value = '';
+    $('btnSave').onclick = saveConfig;
+
+    $('btnStatusRefresh').onclick = refreshStatus;
+    $('btnScan').onclick = scanWifi;
+    $('btnRestart').onclick = function () {
+      if (!confirm('确定重启设备？正在进行的牌局会中断。')) { return; }
+      api('/api/restart', { method: 'POST' })
+        .then(function () { toast('设备重启中'); })
+        .catch(function (e) { toast('重启失败：' + e.message); });
+    };
+    $('btnFactoryReset').onclick = function () {
+      if (!confirm('恢复出厂将清除全部配置与战绩，确定继续？')) { return; }
+      api('/api/factory-reset', { method: 'POST' })
+        .then(function () { toast('已清除，设备重启中'); })
+        .catch(function (e) { toast('操作失败：' + e.message); });
+    };
+    $('otaFile').onchange = function () {
+      $('btnOta').disabled = !$('otaFile').files.length;
+      $('otaBar').style.width = '0';
+      $('otaHint').textContent = '';
+    };
+    $('btnOta').onclick = uploadOta;
+
+    // The admin token field is only used when saving; keep the existing one.
+    $('adminToken').oninput = function () {
+      $('btnSave').textContent = this.value ? '保存配置（含新令牌）' : '保存配置';
+    };
+  }
+
+  bind();
+  loadConfig();
+  setInterval(refreshStatus, 10000);
+})();

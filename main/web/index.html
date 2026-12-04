@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>PartyBox 局域网棋牌</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">PartyBox</div>
+  <div class="conn" id="connState"><span class="dot"></span><span id="connText">连接中…</span></div>
+  <div class="who" id="whoAmI"></div>
+</header>
+
+<main id="app">
+
+  <!-- 连接 / 昵称 -->
+  <section class="screen" id="screen-login">
+    <div class="card centered">
+      <h1>局域网棋牌</h1>
+      <p class="muted">手机、平板、电脑连同一个 Wi-Fi，打开这个地址就能玩。</p>
+      <label class="field">
+        <span>昵称</span>
+        <input id="nameInput" maxlength="12" placeholder="给自己起个名字" autocomplete="nickname">
+      </label>
+      <button class="btn primary block" id="btnLogin">进入大厅</button>
+      <p class="hint" id="loginHint"></p>
+    </div>
+  </section>
+
+  <!-- 大厅 -->
+  <section class="screen" id="screen-lobby" hidden>
+    <div class="card">
+      <div class="row between">
+        <h2>房间</h2>
+        <button class="btn ghost" id="btnRefreshRooms">刷新</button>
+      </div>
+      <ul class="room-list" id="roomList"></ul>
+      <p class="muted small" id="lobbyEmpty" hidden>还没有房间，创建一桌吧。</p>
+    </div>
+
+    <div class="card">
+      <h2>开新桌</h2>
+      <div class="row">
+        <label class="field grow">
+          <span>游戏</span>
+          <select id="gameSelect"></select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field grow">
+          <span>人数</span>
+          <select id="seatSelect"></select>
+        </label>
+        <label class="field grow">
+          <span>底分</span>
+          <select id="stakeSelect"></select>
+        </label>
+      </div>
+      <button class="btn primary block" id="btnCreate">创建房间</button>
+    </div>
+
+    <div class="card">
+      <div class="row between">
+        <h2>排行榜</h2>
+        <button class="btn ghost" id="btnHistory">战绩</button>
+      </div>
+      <ol class="board" id="leaderboard"></ol>
+    </div>
+  </section>
+
+  <!-- 房间 -->
+  <section class="screen" id="screen-room" hidden>
+    <div class="card">
+      <div class="row between">
+        <h2 id="roomTitle">房间</h2>
+        <button class="btn ghost" id="btnLeaveRoom">离开</button>
+      </div>
+      <p class="muted small" id="roomMeta"></p>
+      <ul class="seats" id="seatList"></ul>
+
+      <div class="robot-vote" id="robotVote" hidden>
+        <p>人数不足，房主请求加入机器人。</p>
+        <div class="row">
+          <button class="btn primary grow" id="btnVoteYes">同意</button>
+          <button class="btn ghost grow" id="btnVoteNo">不同意</button>
+        </div>
+      </div>
+
+      <button class="btn primary block" id="btnReady">准备</button>
+      <button class="btn primary block" id="btnStart" hidden>开始游戏</button>
+      <p class="hint" id="roomHint"></p>
+    </div>
+  </section>
+
+  <!-- 牌桌 -->
+  <section class="screen table-screen" id="screen-table" hidden>
+    <div class="opponents" id="opponents"></div>
+
+    <div class="table-center">
+      <div class="table-info" id="tableInfo"></div>
+      <div class="plays" id="tablePlay"></div>
+    </div>
+
+    <div class="me">
+      <div class="my-status" id="myStatus"></div>
+      <div class="hand" id="hand"></div>
+      <div class="actions">
+        <button class="btn ghost" id="btnPass">不要</button>
+        <button class="btn primary" id="btnPlay">出牌</button>
+        <button class="btn ghost" id="btnHint">提示</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 结算 -->
+  <section class="screen" id="screen-result" hidden>
+    <div class="card centered">
+      <h2 id="resultTitle">本局结束</h2>
+      <ul class="result-list" id="resultList"></ul>
+      <button class="btn primary block" id="btnRematch">再来一局</button>
+      <button class="btn ghost block" id="btnBackLobby">回大厅</button>
+    </div>
+  </section>
+
+  <!-- 战绩 -->
+  <section class="screen" id="screen-history" hidden>
+    <div class="card">
+      <div class="row between">
+        <h2>最近战绩</h2>
+        <button class="btn ghost" id="btnCloseHistory">返回</button>
+      </div>
+      <ul class="history" id="historyList"></ul>
+    </div>
+  </section>
+
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

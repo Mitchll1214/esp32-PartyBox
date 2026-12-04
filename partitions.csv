@@ -1,0 +1,17 @@
+# ESP32-S3-N16R8 (16 MB flash, 8 MB PSRAM)
+#
+# factory : 2 MB   always-bootable image written by `idf.py flash`
+# ota_0/1 : 6 MB   two OTA slots, identical size as required by ESP-IDF
+# spiffs  : 1 MB   append-only match records (records.ndjson)
+#
+# The images are large because the whole web client is embedded; 2 MB is the
+# minimum that leaves headroom for a build with full INFO logging.
+#
+# Name,     Type, SubType,  Offset,    Size,      Flags
+nvs,        data, nvs,      0x9000,    0x4000,
+otadata,    data, ota,      0xd000,    0x2000,
+phy_init,   data, phy,      0xf000,    0x1000,
+factory,    app,  factory,  0x10000,   0x200000,
+ota_0,      app,  ota_0,    0x210000,  0x600000,
+ota_1,      app,  ota_1,    0x810000,  0x600000,
+spiffs,     data, spiffs,   0xe10000,  0x100000,

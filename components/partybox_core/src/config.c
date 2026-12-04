@@ -1,0 +1,304 @@
+#include "pb/config.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "pb/json.h"
+#include "pb/jsonp.h"
+
+static const char *const k_game_names[PB_GAME_COUNT] = {
+    "斗地主",
+    "跑得快",
+    "炸金花",
+    "掼蛋",
+    "四川麻将",
+};
+
+static const char *const k_game_slugs[PB_GAME_COUNT] = {
+    "doudizhu",
+    "paodekuai",
+    "zhajinhua",
+    "guandan",
+    "mahjong",
+};
+
+const char *pb_game_name(pb_game_id_t id)
+{
+    if (id < 0 || id >= PB_GAME_COUNT) {
+        return "unknown";
+    }
+    return k_game_names[id];
+}
+
+const char *pb_game_slug(pb_game_id_t id)
+{
+    if (id < 0 || id >= PB_GAME_COUNT) {
+        return "unknown";
+    }
+    return k_game_slugs[id];
+}
+
+pb_game_id_t pb_game_from_slug(const char *slug)
+{
+    if (!slug) {
+        return PB_GAME_COUNT;
+    }
+    for (int i = 0; i < PB_GAME_COUNT; i++) {
+        if (strcmp(slug, k_game_slugs[i]) == 0) {
+            return (pb_game_id_t)i;
+        }
+    }
+    return PB_GAME_COUNT;
+}
+
+void pb_config_defaults(pb_config_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->version = PB_CONFIG_VERSION;
+    cfg->wifi_ssid[0] = '\0';
+    cfg->wifi_password[0] = '\0';
+    snprintf(cfg->hostname, sizeof(cfg->hostname), "partybox");
+    cfg->ap_fallback = true;
+    snprintf(cfg->ap_ssid, sizeof(cfg->ap_ssid), "PartyBox-Setup");
+    snprintf(cfg->ap_password, sizeof(cfg->ap_password), "partybox");
+    cfg->default_stake[0] = 10;
+    cfg->default_stake[1] = 50;
+    cfg->default_stake[2] = 100;
+    cfg->default_stake[3] = 500;
+    cfg->robots_enabled = true;
+    cfg->robot_confirm_required = true;
+    cfg->robot_fill_delay_s = 15;
+    cfg->max_rooms = 2;
+    cfg->turn_seconds = 30;
+    cfg->strict_rules = false;
+    cfg->admin_token[0] = '\0';
+    for (int i = 0; i < PB_GAME_COUNT; i++) {
+        cfg->game_enabled[i] = (i == PB_GAME_DOUDIZHU || i == PB_GAME_PAODEKUAI);
+    }
+}
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    if (cap == 0) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static uint8_t clamp_u8(long v, long lo, long hi)
+{
+    if (v < lo) {
+        return (uint8_t)lo;
+    }
+    if (v > hi) {
+        return (uint8_t)hi;
+    }
+    return (uint8_t)v;
+}
+
+bool pb_config_validate(pb_config_t *cfg)
+{
+    bool changed = false;
+#define FIX(field, cond, value)      \
+    do {                             \
+        if (cond) {                  \
+            (field) = (value);       \
+            changed = true;          \
+        }                            \
+    } while (0)
+
+    FIX(cfg->version, cfg->version != PB_CONFIG_VERSION, PB_CONFIG_VERSION);
+    cfg->wifi_ssid[sizeof(cfg->wifi_ssid) - 1] = '\0';
+    cfg->wifi_password[sizeof(cfg->wifi_password) - 1] = '\0';
+    cfg->hostname[sizeof(cfg->hostname) - 1] = '\0';
+    cfg->ap_ssid[sizeof(cfg->ap_ssid) - 1] = '\0';
+    cfg->ap_password[sizeof(cfg->ap_password) - 1] = '\0';
+    cfg->admin_token[sizeof(cfg->admin_token) - 1] = '\0';
+    if (cfg->hostname[0] == '\0') {
+        copy_str(cfg->hostname, sizeof(cfg->hostname), "partybox");
+        changed = true;
+    }
+    if (cfg->ap_ssid[0] == '\0') {
+        copy_str(cfg->ap_ssid, sizeof(cfg->ap_ssid), "PartyBox-Setup");
+        changed = true;
+    }
+    if (strlen(cfg->ap_password) < 8) {
+        copy_str(cfg->ap_password, sizeof(cfg->ap_password), "partybox");
+        changed = true;
+    }
+    if (strlen(cfg->wifi_password) != 0 && strlen(cfg->wifi_password) < 8) {
+        cfg->wifi_password[0] = '\0';
+        changed = true;
+    }
+    for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+        if (cfg->default_stake[i] == 0) {
+            cfg->default_stake[i] = (uint16_t)(10 << (i * 2));
+            changed = true;
+        }
+    }
+    FIX(cfg->max_rooms, cfg->max_rooms < 1 || cfg->max_rooms > 2, cfg->max_rooms < 1 ? 1 : 2);
+    FIX(cfg->turn_seconds, cfg->turn_seconds < 10 || cfg->turn_seconds > 120,
+        cfg->turn_seconds < 10 ? 10 : 120);
+    FIX(cfg->robot_fill_delay_s, cfg->robot_fill_delay_s > 60,
+        cfg->robot_fill_delay_s > 60 ? 60 : cfg->robot_fill_delay_s);
+#undef FIX
+    return changed;
+}
+
+static size_t config_to_json_impl(const pb_config_t *cfg, char *out, size_t cap, bool secrets)
+{
+    pb_json_t j;
+    pb_json_init(&j, out, cap);
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "version");
+    pb_json_int(&j, cfg->version);
+
+    pb_json_key(&j, "wifi");
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ssid");
+    pb_json_str(&j, cfg->wifi_ssid);
+    if (secrets) {
+        pb_json_key(&j, "password");
+        pb_json_str(&j, cfg->wifi_password);
+    }
+    pb_json_key(&j, "password_set");
+    pb_json_bool(&j, cfg->wifi_password[0] != '\0');
+    pb_json_key(&j, "hostname");
+    pb_json_str(&j, cfg->hostname);
+    pb_json_key(&j, "ap_fallback");
+    pb_json_bool(&j, cfg->ap_fallback);
+    pb_json_key(&j, "ap_ssid");
+    pb_json_str(&j, cfg->ap_ssid);
+    if (secrets) {
+        pb_json_key(&j, "ap_password");
+        pb_json_str(&j, cfg->ap_password);
+    }
+    pb_json_obj_close(&j);
+
+    pb_json_key(&j, "table");
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "stakes");
+    pb_json_arr_open(&j);
+    for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+        pb_json_int(&j, cfg->default_stake[i]);
+    }
+    pb_json_arr_close(&j);
+    pb_json_key(&j, "robots_enabled");
+    pb_json_bool(&j, cfg->robots_enabled);
+    pb_json_key(&j, "robot_confirm_required");
+    pb_json_bool(&j, cfg->robot_confirm_required);
+    pb_json_key(&j, "robot_fill_delay_s");
+    pb_json_int(&j, cfg->robot_fill_delay_s);
+    pb_json_key(&j, "max_rooms");
+    pb_json_int(&j, cfg->max_rooms);
+    pb_json_key(&j, "turn_seconds");
+    pb_json_int(&j, cfg->turn_seconds);
+    pb_json_key(&j, "strict_rules");
+    pb_json_bool(&j, cfg->strict_rules);
+    if (secrets) {
+        pb_json_key(&j, "admin_token");
+        pb_json_str(&j, cfg->admin_token);
+    }
+    pb_json_key(&j, "admin_token_set");
+    pb_json_bool(&j, cfg->admin_token[0] != '\0');
+    pb_json_obj_close(&j);
+
+    pb_json_key(&j, "games");
+    pb_json_obj_open(&j);
+    for (int i = 0; i < PB_GAME_COUNT; i++) {
+        pb_json_key(&j, pb_game_slug((pb_game_id_t)i));
+        pb_json_bool(&j, cfg->game_enabled[i]);
+    }
+    pb_json_obj_close(&j);
+    pb_json_obj_close(&j);
+    return pb_json_len(&j);
+}
+
+size_t pb_config_to_json(const pb_config_t *cfg, char *out, size_t cap)
+{
+    return config_to_json_impl(cfg, out, cap, false);
+}
+
+size_t pb_config_to_json_full(const pb_config_t *cfg, char *out, size_t cap)
+{
+    return config_to_json_impl(cfg, out, cap, true);
+}
+
+static bool parse_games(pb_config_t *cfg, const pb_jsonp_value_t *games)
+{
+    if (!games || games->type != PB_JSONP_OBJECT) {
+        return false;
+    }
+    for (int i = 0; i < PB_GAME_COUNT; i++) {
+        const pb_jsonp_value_t *v = pb_jsonp_get(games, pb_game_slug((pb_game_id_t)i));
+        if (v && v->type == PB_JSONP_BOOL) {
+            cfg->game_enabled[i] = v->boolean;
+        }
+    }
+    return true;
+}
+
+bool pb_config_from_json(pb_config_t *cfg, const char *json)
+{
+    static pb_jsonp_pool_t pool;
+    pb_jsonp_value_t *root = pb_jsonp_parse(&pool, json);
+    if (!root || root->type != PB_JSONP_OBJECT) {
+        return false;
+    }
+
+    const pb_jsonp_value_t *wifi = pb_jsonp_get(root, "wifi");
+    if (wifi && wifi->type == PB_JSONP_OBJECT) {
+        copy_str(cfg->wifi_ssid, sizeof(cfg->wifi_ssid), pb_jsonp_get_str(wifi, "ssid", cfg->wifi_ssid));
+        const pb_jsonp_value_t *pw = pb_jsonp_get(wifi, "password");
+        if (pw && pw->type == PB_JSONP_STRING) {
+            copy_str(cfg->wifi_password, sizeof(cfg->wifi_password), pw->str);
+        }
+        copy_str(cfg->hostname, sizeof(cfg->hostname),
+                 pb_jsonp_get_str(wifi, "hostname", cfg->hostname));
+        cfg->ap_fallback = pb_jsonp_get_bool(wifi, "ap_fallback", cfg->ap_fallback);
+        copy_str(cfg->ap_ssid, sizeof(cfg->ap_ssid), pb_jsonp_get_str(wifi, "ap_ssid", cfg->ap_ssid));
+        const pb_jsonp_value_t *apw = pb_jsonp_get(wifi, "ap_password");
+        if (apw && apw->type == PB_JSONP_STRING) {
+            copy_str(cfg->ap_password, sizeof(cfg->ap_password), apw->str);
+        }
+    }
+
+    const pb_jsonp_value_t *table = pb_jsonp_get(root, "table");
+    if (table && table->type == PB_JSONP_OBJECT) {
+        const pb_jsonp_value_t *stakes = pb_jsonp_get(table, "stakes");
+        if (stakes && stakes->type == PB_JSONP_ARRAY) {
+            int idx = 0;
+            for (const pb_jsonp_value_t *v = stakes->first_child; v && idx < PB_STAKE_LEVELS;
+                 v = v->next_sibling, idx++) {
+                if (v->type == PB_JSONP_NUMBER) {
+                    cfg->default_stake[idx] = (uint16_t)v->number;
+                }
+            }
+        }
+        cfg->robots_enabled = pb_jsonp_get_bool(table, "robots_enabled", cfg->robots_enabled);
+        cfg->robot_confirm_required =
+            pb_jsonp_get_bool(table, "robot_confirm_required", cfg->robot_confirm_required);
+        cfg->robot_fill_delay_s =
+            (uint8_t)pb_jsonp_get_int(table, "robot_fill_delay_s", cfg->robot_fill_delay_s);
+        cfg->max_rooms = (uint8_t)pb_jsonp_get_int(table, "max_rooms", cfg->max_rooms);
+        cfg->turn_seconds = (uint8_t)pb_jsonp_get_int(table, "turn_seconds", cfg->turn_seconds);
+        cfg->strict_rules = pb_jsonp_get_bool(table, "strict_rules", cfg->strict_rules);
+        const pb_jsonp_value_t *tok = pb_jsonp_get(table, "admin_token");
+        if (tok && tok->type == PB_JSONP_STRING) {
+            copy_str(cfg->admin_token, sizeof(cfg->admin_token), tok->str);
+        }
+    }
+
+    parse_games(cfg, pb_jsonp_get(root, "games"));
+    pb_config_validate(cfg);
+    return true;
+}

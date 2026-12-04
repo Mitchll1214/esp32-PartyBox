@@ -1,0 +1,97 @@
+/*
+ * PartyBox core - uniform game adapter.
+ *
+ * The room layer only talks to `pb_game_t`; each game module (Dou Dizhu, Pao De
+ * Kuai, …) is plugged in through this adapter so that the lobby, robots, timers
+ * and protocol handling stay game agnostic.
+ */
+#ifndef PB_GAME_H
+#define PB_GAME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "pb/config.h"
+#include "pb/doudizhu.h"
+#include "pb/json.h"
+#include "pb/paodekuai.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    pb_game_id_t kind;
+    uint8_t seats;
+    uint16_t stake;
+    uint16_t round_no;
+    bool over;
+    bool started;
+    uint64_t seed;
+    union {
+        pb_ddz_t ddz;
+        pb_pdk_t pdk;
+    } u;
+} pb_game_t;
+
+/* Rules a room hands over when a round starts. */
+typedef struct {
+    pb_game_id_t game;
+    uint8_t seats;          /* 0 = game default */
+    uint16_t stake;         /* points per base unit */
+    bool ddz_auto_bid;      /* start playing phase directly */
+    bool pdk_remove_twos;   /* 48 card deck */
+    bool pdk_remove_jokers;
+    bool pdk_spade3_leads;
+} pb_round_rules_t;
+
+/* True when the game module for `id` is available (currently Dou Dizhu and Pao
+ * De Kuai; the other three are not implemented yet and are reported as such). */
+bool pb_game_available(pb_game_id_t id);
+
+/* Number of seats the game supports by default. */
+uint8_t pb_game_default_seats(pb_game_id_t id);
+
+/* Seat range accepted by the game. */
+void pb_game_seat_range(pb_game_id_t id, uint8_t *min_seats, uint8_t *max_seats);
+
+/* Start a round. Returns false when the game is not implemented or the seat
+ * count is out of range. */
+bool pb_game_start(pb_game_t *g, const pb_round_rules_t *rules, uint64_t seed);
+
+/* Apply a remote (human) action.
+ *   type "play" with a card list, "pass", or "bid" with a value.
+ * `cards` uses the 54 bit card bitmap. */
+bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t cards,
+                    uint8_t value, const char **reason);
+
+/* Robots act through exactly the same entry points. Returns false when the bot
+ * had no action to take (should not happen while the round is live). */
+bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason);
+
+/* Is it `seat`'s turn? */
+bool pb_game_is_turn(const pb_game_t *g, uint8_t seat);
+
+/* Seat that must act now, 0xFF when nobody. */
+uint8_t pb_game_current_seat(const pb_game_t *g);
+
+/* Per-seat private view; `out` receives JSON. `hand` receives the seat's cards
+ * bitmap so the caller can render it without re-reading the engine. */
+void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *hand);
+
+/* Legal plays for the hint button. Writes up to `max` plays to `out`. */
+int pb_game_hint(const pb_game_t *g, uint8_t seat, pb_combo_t *out, int max);
+
+/* Result accessors, valid after pb_game_over(). */
+bool pb_game_over(const pb_game_t *g);
+int32_t pb_game_score(const pb_game_t *g, uint8_t seat);
+uint8_t pb_game_winner(const pb_game_t *g);
+
+/* Number of cards a seat still holds. */
+uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PB_GAME_H */

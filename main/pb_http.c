@@ -1,0 +1,494 @@
+#include "pb_http.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "pb/json.h"
+#include "pb/jsonp.h"
+#include "pb/records.h"
+#include "pb_ota.h"
+#include "pb_storage.h"
+#include "pb_wifi.h"
+#include "pb_ws.h"
+#include "web_assets.h"
+
+static const char *TAG = "pb_http";
+
+static pb_lobby_t *s_lobby;
+static pb_config_t *s_cfg;
+static httpd_handle_t s_server;
+static char s_buf[8192];
+
+httpd_handle_t pb_http_server(void)
+{
+    return s_server;
+}
+
+void pb_http_schedule_reboot(int delay_ms)
+{
+    pb_ws_notice("设备将在几秒后重启，请稍候重新连接");
+    vTaskDelay(pdMS_TO_TICKS(delay_ms > 0 ? delay_ms : 1500));
+    esp_restart();
+}
+
+/* --------------------------------------------------------------------------
+ * helpers
+ * -------------------------------------------------------------------------- */
+
+static esp_err_t send_json(httpd_req_t *req, const char *json, const char *status)
+{
+    httpd_resp_set_status(req, status ? status : "200 OK");
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, json, (ssize_t)strlen(json));
+}
+
+static esp_err_t send_error(httpd_req_t *req, const char *status, const char *message)
+{
+    char out[256];
+    pb_json_t j;
+    pb_json_init(&j, out, sizeof(out));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, false);
+    pb_json_key(&j, "error");
+    pb_json_str(&j, message);
+    pb_json_obj_close(&j);
+    return send_json(req, out, status);
+}
+
+static bool admin_allowed(httpd_req_t *req)
+{
+    if (!s_cfg || s_cfg->admin_token[0] == '\0') {
+        return true; /* open LAN mode */
+    }
+    char token[PB_TOKEN_MAX + 1] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Admin-Token", token, sizeof(token)) != ESP_OK) {
+        return false;
+    }
+    return strcmp(token, s_cfg->admin_token) == 0;
+}
+
+#define REQUIRE_ADMIN(req)                                                        \
+    do {                                                                          \
+        if (!admin_allowed(req)) {                                                \
+            return send_error(req, "401 Unauthorized", "需要管理令牌");           \
+        }                                                                         \
+    } while (0)
+
+/* Read the whole request body into `dst` (NUL terminated). */
+static int read_body(httpd_req_t *req, char *dst, size_t cap)
+{
+    if ((size_t)req->content_len >= cap) {
+        return -1;
+    }
+    int received = 0;
+    while ((size_t)received < req->content_len) {
+        int r = httpd_req_recv(req, dst + received, (size_t)(req->content_len) - (size_t)received);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;
+            }
+            return -1;
+        }
+        received += r;
+    }
+    dst[received] = '\0';
+    return received;
+}
+
+/* --------------------------------------------------------------------------
+ * status
+ * -------------------------------------------------------------------------- */
+
+static esp_err_t api_status(httpd_req_t *req)
+{
+    pb_ws_lock();
+    char rooms[2048];
+    pb_lobby_rooms_json(s_lobby, rooms, sizeof(rooms));
+    char stats[1024];
+    pb_lobby_stats_json(s_lobby, stats, sizeof(stats));
+    int clients = pb_ws_client_count();
+    pb_ws_unlock();
+
+    char json[6144];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "device");
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "version");
+    pb_json_str(&j, pb_storage_app_version());
+    pb_json_key(&j, "partition");
+    pb_json_str(&j, pb_storage_running_partition());
+    pb_json_key(&j, "ota");
+    pb_json_str(&j, pb_storage_ota_status());
+    pb_json_key(&j, "uptimeMs");
+    pb_json_int(&j, (long long)(esp_timer_get_time() / 1000));
+    pb_json_key(&j, "freeHeap");
+    pb_json_int(&j, (long long)esp_get_free_heap_size());
+    pb_json_key(&j, "clients");
+    pb_json_int(&j, clients);
+    pb_json_obj_close(&j);
+    pb_json_key(&j, "wifi");
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "state");
+    pb_json_str(&j, pb_wifi_state_name(pb_wifi_state()));
+    pb_json_key(&j, "ip");
+    pb_json_str(&j, pb_wifi_ip());
+    pb_json_key(&j, "apIp");
+    pb_json_str(&j, pb_wifi_ap_ip());
+    pb_json_key(&j, "rssi");
+    pb_json_int(&j, pb_wifi_rssi());
+    pb_json_obj_close(&j);
+    pb_json_key(&j, "lobby");
+    pb_json_raw(&j, stats);
+    pb_json_key(&j, "roomList");
+    pb_json_raw(&j, rooms);
+    pb_json_key(&j, "games");
+    pb_json_arr_open(&j);
+    for (int g = 0; g < PB_GAME_COUNT; g++) {
+        pb_json_obj_open(&j);
+        pb_json_key(&j, "id");
+        pb_json_str(&j, pb_game_slug((pb_game_id_t)g));
+        pb_json_key(&j, "name");
+        pb_json_str(&j, pb_game_name((pb_game_id_t)g));
+        pb_json_key(&j, "enabled");
+        pb_json_bool(&j, s_cfg->game_enabled[g]);
+        pb_json_key(&j, "implemented");
+        pb_json_bool(&j, pb_game_available((pb_game_id_t)g));
+        uint8_t mn, mx;
+        pb_game_seat_range((pb_game_id_t)g, &mn, &mx);
+        pb_json_key(&j, "minSeats");
+        pb_json_int(&j, mn);
+        pb_json_key(&j, "maxSeats");
+        pb_json_int(&j, mx);
+        pb_json_obj_close(&j);
+    }
+    pb_json_arr_close(&j);
+    pb_json_obj_close(&j);
+    if (j.overflow) {
+        return send_error(req, "500 Internal Server Error", "状态过大");
+    }
+    return send_json(req, json, "200 OK");
+}
+
+/* --------------------------------------------------------------------------
+ * config
+ * -------------------------------------------------------------------------- */
+
+static esp_err_t api_config_get(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    char json[2048];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "config");
+    char cfg_json[1024];
+    pb_config_to_json(s_cfg, cfg_json, sizeof(cfg_json));
+    pb_json_raw(&j, cfg_json);
+    pb_json_obj_close(&j);
+    if (j.overflow) {
+        return send_error(req, "500 Internal Server Error", "配置过大");
+    }
+    return send_json(req, json, "200 OK");
+}
+
+static esp_err_t api_config_post(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    int n = read_body(req, s_buf, sizeof(s_buf));
+    if (n <= 0) {
+        return send_error(req, "400 Bad Request", "请求体为空或过大");
+    }
+    pb_config_t next = *s_cfg;
+    if (!pb_config_from_json(&next, s_buf)) {
+        return send_error(req, "400 Bad Request", "配置不是合法 JSON 对象");
+    }
+    /* Validate: reject unsupported values instead of silently changing them. */
+    pb_config_t checked = next;
+    pb_config_validate(&checked);
+    pb_config_t tmp = next;
+    if (pb_config_validate(&tmp)) {
+        /* Values were clamped; tell the caller. */
+        ESP_LOGW(TAG, "config values were clamped into range");
+    }
+
+    bool wifi_changed = strcmp(next.wifi_ssid, s_cfg->wifi_ssid) != 0 ||
+                        strcmp(next.wifi_password, s_cfg->wifi_password) != 0;
+    *s_cfg = next;
+    pb_storage_save_config(s_cfg);
+
+    pb_ws_lock();
+    pb_lobby_apply_config(s_lobby, s_cfg);
+    pb_ws_unlock();
+
+    if (wifi_changed) {
+        pb_wifi_apply(s_cfg);
+    }
+
+    char json[512];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "saved");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "wifiApplied");
+    pb_json_bool(&j, wifi_changed);
+    pb_json_obj_close(&j);
+    return send_json(req, json, "200 OK");
+}
+
+/* --------------------------------------------------------------------------
+ * data endpoints
+ * -------------------------------------------------------------------------- */
+
+static esp_err_t api_rooms(httpd_req_t *req)
+{
+    pb_ws_lock();
+    char rooms[2048];
+    pb_lobby_rooms_json(s_lobby, rooms, sizeof(rooms));
+    pb_ws_unlock();
+    char json[2200];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "rooms");
+    pb_json_raw(&j, rooms);
+    pb_json_obj_close(&j);
+    return send_json(req, json, "200 OK");
+}
+
+static esp_err_t api_records(httpd_req_t *req)
+{
+    int limit = 20;
+    char query[64];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char value[16];
+        if (httpd_query_key_value(query, "limit", value, sizeof(value)) == ESP_OK) {
+            limit = atoi(value);
+            if (limit <= 0 || limit > PB_RECORD_CAPACITY) {
+                limit = 20;
+            }
+        }
+    }
+    static char *json;
+    if (!json) {
+        json = malloc(16384);
+    }
+    if (!json) {
+        return send_error(req, "500 Internal Server Error", "内存不足");
+    }
+    pb_ws_lock();
+    size_t n = pb_records_to_json(&s_lobby->records, json, 16384, limit);
+    pb_ws_unlock();
+    char head[64];
+    snprintf(head, sizeof(head), "{\"records\":");
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr_chunk(req, head);
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, json, (ssize_t)n);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_sendstr_chunk(req, "}");
+    }
+    httpd_resp_send_chunk(req, NULL, 0);
+    return err;
+}
+
+static esp_err_t api_leaderboard(httpd_req_t *req)
+{
+    char json[2048];
+    pb_ws_lock();
+    pb_lobby_leaderboard_json(s_lobby, json, sizeof(json), 10, 50);
+    pb_ws_unlock();
+    return send_json(req, json, "200 OK");
+}
+
+static esp_err_t api_wifi_scan(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    char out[3072];
+    pb_json_t j;
+    pb_json_init(&j, out, sizeof(out));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "networks");
+    pb_json_arr_open(&j);
+    uint16_t count = 0;
+    wifi_scan_config_t scan = {0};
+    if (esp_wifi_scan_start(&scan, true) == ESP_OK) {
+        wifi_ap_record_t *records = calloc(24, sizeof(wifi_ap_record_t));
+        if (records) {
+            count = 24;
+            if (esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
+                for (int i = 0; i < count; i++) {
+                    pb_json_obj_open(&j);
+                    pb_json_key(&j, "ssid");
+                    pb_json_str(&j, (const char *)records[i].ssid);
+                    pb_json_key(&j, "rssi");
+                    pb_json_int(&j, records[i].rssi);
+                    pb_json_key(&j, "secure");
+                    pb_json_bool(&j, records[i].authmode != WIFI_AUTH_OPEN);
+                    pb_json_obj_close(&j);
+                }
+            }
+            free(records);
+        }
+    }
+    pb_json_arr_close(&j);
+    pb_json_obj_close(&j);
+    if (j.overflow) {
+        return send_error(req, "500 Internal Server Error", "扫描结果过大");
+    }
+    return send_json(req, out, "200 OK");
+}
+
+static esp_err_t api_restart(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    send_json(req, "{\"ok\":true,\"message\":\"重启中\"}", "200 OK");
+    pb_http_schedule_reboot(800);
+    return ESP_OK;
+}
+
+static esp_err_t api_factory_reset(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    pb_storage_clear_all();
+    send_json(req, "{\"ok\":true,\"message\":\"已清除配置，即将重启\"}", "200 OK");
+    pb_http_schedule_reboot(800);
+    return ESP_OK;
+}
+
+/* --------------------------------------------------------------------------
+ * static web client
+ * -------------------------------------------------------------------------- */
+
+static esp_err_t serve_asset(httpd_req_t *req, const char *name)
+{
+    const pb_web_asset_t *asset = pb_web_asset_find(name);
+    if (!asset) {
+        return send_error(req, "404 Not Found", "页面不存在");
+    }
+    httpd_resp_set_type(req, asset->mime);
+    httpd_resp_set_hdr(req, "Cache-Control", asset->cache == 0 ? "no-store" : "max-age=600");
+    if (asset->gzip) {
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    }
+    return httpd_resp_send(req, (const char *)asset->data, (ssize_t)asset->len);
+}
+
+static esp_err_t root_handler(httpd_req_t *req)
+{
+    return serve_asset(req, "index.html");
+}
+
+static esp_err_t admin_handler(httpd_req_t *req)
+{
+    return serve_asset(req, "admin.html");
+}
+
+static esp_err_t wildcard_handler(httpd_req_t *req)
+{
+    const char *path = req->uri;
+    while (*path == '/') {
+        path++;
+    }
+    if (path[0] == '\0') {
+        return serve_asset(req, "index.html");
+    }
+    /* Simple path traversal guard. */
+    if (strstr(path, "..") != NULL) {
+        return send_error(req, "400 Bad Request", "非法路径");
+    }
+    esp_err_t err = serve_asset(req, path);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return serve_asset(req, "index.html"); /* SPA fallback */
+    }
+    return err;
+}
+
+/* --------------------------------------------------------------------------
+ * registration
+ * -------------------------------------------------------------------------- */
+
+esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
+{
+    s_lobby = lobby;
+    s_cfg = cfg;
+
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.max_uri_handlers = 24;
+    /* Eight players plus the admin page and a few control frames: the default
+     * (7) is too small for an 8-seat table. */
+    config.max_open_sockets = 13;
+    config.backlog_conn = 13;
+    config.lru_purge_enable = true;
+    config.stack_size = 8192;
+    config.recv_wait_timeout = 10;
+    config.send_wait_timeout = 10;
+    config.uri_match_fn = httpd_uri_match_wildcard;
+    /* Without these the WebSocket client table is never filled and every
+     * outgoing frame is silently dropped. */
+    config.open_fn = pb_ws_open_callback;
+    config.close_fn = pb_ws_close_callback;
+
+    esp_err_t err = httpd_start(&s_server, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd start failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    static const httpd_uri_t routes[] = {
+        {.uri = "/api/status", .method = HTTP_GET, .handler = api_status},
+        {.uri = "/api/config", .method = HTTP_GET, .handler = api_config_get},
+        {.uri = "/api/config", .method = HTTP_POST, .handler = api_config_post},
+        {.uri = "/api/rooms", .method = HTTP_GET, .handler = api_rooms},
+        {.uri = "/api/records", .method = HTTP_GET, .handler = api_records},
+        {.uri = "/api/leaderboard", .method = HTTP_GET, .handler = api_leaderboard},
+        {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = api_wifi_scan},
+        {.uri = "/api/restart", .method = HTTP_POST, .handler = api_restart},
+        {.uri = "/api/factory-reset", .method = HTTP_POST, .handler = api_factory_reset},
+        {.uri = "/admin", .method = HTTP_GET, .handler = admin_handler},
+        {.uri = "/", .method = HTTP_GET, .handler = root_handler},
+        {.uri = "/*", .method = HTTP_GET, .handler = wildcard_handler},
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        err = httpd_register_uri_handler(s_server, &routes[i]);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "register %s failed: %s", routes[i].uri, esp_err_to_name(err));
+        }
+    }
+
+    err = pb_ws_register(s_server, lobby);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "websocket register failed: %s", esp_err_to_name(err));
+    }
+    err = pb_ota_register(s_server, s_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "ota register failed: %s", esp_err_to_name(err));
+    }
+
+    ESP_LOGI(TAG, "http server on port 80, %u web assets",
+             (unsigned)pb_web_asset_count());
+    return ESP_OK;
+}

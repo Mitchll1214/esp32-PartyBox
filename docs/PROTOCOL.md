@@ -1,0 +1,348 @@
+# WebSocket 协议
+
+游戏交互的唯一通道：`ws://<设备IP>/ws`（无 TLS，局域网内使用）。
+
+服务器每 200 ms 驱动一次定时器（回合超时、机器人、确认窗口），
+状态变化会**主动推送**给相关客户端，客户端不需要轮询。
+
+## 1. 帧与编码
+
+- 只使用**文本帧**，载荷是单个紧凑 JSON 对象（无注释、无尾随逗号）。
+- 接收上限 **2048 字节**；超长帧被丢弃。
+- 服务端每条消息上限 16 KiB（内部暂存缓冲），实际最大的是房间快照（约 2–4 KiB）。
+- 所有消息都有 `"t"` 字段表示类型。
+- 未知 `t` 返回 `{"t":"error","message":"未知指令"}`。
+- 非 JSON 或非对象返回 `{"t":"error","message":"消息不是合法 JSON"}` / `"消息必须是对象"`。
+
+除 `hello` 与 `pong` 外，任何消息都要求客户端已完成握手；否则返回
+`{"t":"error","message":"请先发送 hello"}`。
+
+## 2. 牌 ID
+
+见 `docs/RULES.md`。简而言之：`3..2` 为 rank 0..12，`id = rank*4 + suit`；
+小王 `52`，大王 `53`。客户端发送牌时用**整数数组**，例如 `[0, 1, 52]`。
+
+## 3. 客户端 → 服务端
+
+| `t` | 字段 | 说明 |
+|-----|------|------|
+| `hello` | `name`(string, 可选) `token`(string, 可选) | 注册连接；带令牌时恢复原座位 |
+| `rooms` | — | 请求大厅房间列表 |
+| `rename` | `name` | 修改昵称（最多 23 字节） |
+| `create` | `game`(slug) `seats`(int) `stake`(int) | 创建房间并成为房主 |
+| `join_room` | `room`(int) | 加入等待中的房间 |
+| `leave_room` | — | 离开房间 |
+| `ready` | `ready`(bool，默认 true) | 准备 / 取消准备 |
+| `start` | — | 房主开局；已结算时为「再来一局」 |
+| `vote_robots` | `accept`(bool) | 对机器人补位请求投票 |
+| `action` | `action`("play"/"pass"/"bid") `cards`(int[]) `value`(int) | 出牌 / 过牌 / 叫分 |
+| `hint` | — | 请求提示（最多 24 种合法牌型） |
+| `ping` | — | 心跳，服务端回 `pong` |
+
+### 3.1 hello
+
+```json
+{ "t": "hello", "name": "小明", "token": "" }
+```
+
+- `name` 为空时生成 `玩家N`；超过 23 字节被截断。
+- `token` 是上次 `hello` 响应里返回的令牌。携带有效令牌会恢复连接身份；
+  若原座位仍在重连保护期内（牌局中 / 已结算），会立即恢复座位并收回托管。
+- 等待中的房间在断开时就释放座位，因此刷新页面会回到大厅，需要重新加入。
+- 同一 WebSocket 重复发送 `hello` 会先释放旧连接，再按新参数注册。
+
+### 3.2 create
+
+```json
+{ "t": "create", "game": "doudizhu", "seats": 3, "stake": 50 }
+```
+
+- `game` 取 `doudizhu` / `paodekuai`（其余 slug 存在但未实现）。
+- `seats` 超出该游戏范围时回退到默认人数。
+- `stake` 为 0 时使用 `default_stake[0]`。
+- 创建者自动坐 0 号位、成为房主、并处于「已准备」状态。
+- 每人同一时间只能在一个房间里；房间数受 `max_rooms`（1–2）限制。
+
+失败（房间已满/游戏未实现/已在别的房间）：
+
+```json
+{ "t": "error", "message": "房间数量已达上限或游戏不可用" }
+```
+
+### 3.3 action
+
+```json
+{ "t": "action", "action": "play", "cards": [0, 1, 2] }
+{ "t": "action", "action": "pass" }
+```
+
+- 服务器校验：轮到你、牌在手里、牌型合法、能压过上一手。
+- 拒绝时返回 `error`，`message` 是原因（如 `illegal combo`、`not your turn`、
+  `must play when leading`）。
+- 房间流程固定使用自动叫分，因此正常情况下不会出现 `bid`；协议保留该动作。
+
+### 3.4 start 与机器人确认
+
+两种情况：
+
+1. 座位已满 → 直接开局；
+2. 人数不足且允许机器人：
+   - `robot_confirm_required = false` → 直接补机器人开局；
+   - 为 `true`（默认）→ 房间进入 `confirm_robots`，向所有真人推送 `toast`，
+     并广播新的 `room` 状态（`confirmLeftMs` 为剩余毫秒）。
+
+确认规则：
+
+- 每一位真人 `vote_robots {accept:true}`；当同意数达到真人数 → 开局；
+- **任意一人拒绝 → 立即取消**，房间回到 `waiting`；
+- 12 秒内未集齐同意 → 超时取消。
+
+### 3.5 hint
+
+```json
+{ "t": "hint" }
+```
+
+服务端按当前桌面与手牌计算合法出牌，按「代价最小」排序返回。
+
+## 4. 服务端 → 客户端
+
+| `t` | 何时发送 | 说明 |
+|-----|----------|------|
+| `hello` | 收到 `hello` 后 | 令牌、昵称、连接号、游戏目录、当前座位 |
+| `lobby` | 请求 `rooms`、房间变化广播 | 房间列表快照 |
+| `room` | 房间内任何状态变化 | 房间公开信息 + 座位列表 + 你的视角 |
+| `game` | 开局后每次状态变化 | **你的私有视图**（只有你自己的手牌） |
+| `result` | 一手牌结算时（每手一次） | 名次、单局得分、累计总分 |
+| `hint` | 收到 `hint` 后 | 合法出牌列表 |
+| `toast` | 机器人请求、取消等 | 一句话提示，客户端用浮层显示 |
+| `notice` | 系统广播（重启、OTA 完成） | 全员可见 |
+| `roomClosed` | 房间被关闭 | 附带原因，客户端应回大厅 |
+| `error` | 操作被拒绝 | `message` 为原因 |
+| `pong` | 收到 `ping` | 心跳回应 |
+
+### 4.1 hello
+
+```json
+{
+  "t": "hello",
+  "token": "pb1a2b3c4d0001",
+  "name": "小明",
+  "conn": 0,
+  "time": 1234567,
+  "games": [
+    { "id": "doudizhu", "name": "斗地主", "enabled": true,
+      "implemented": true, "minSeats": 3, "maxSeats": 3 }
+  ],
+  "you": { "room": null, "seat": null }
+}
+```
+
+- `conn` 是服务端连接槽（0–15），仅用于调试。
+- `time` 是设备毫秒时钟，可用于校正倒计时。
+- 客户端应保存 `token`（localStorage）以便刷新页面后回座。
+- 若令牌恢复了房间座位，服务端会紧接着推送 `room` 与 `game`。
+
+### 4.2 lobby
+
+```json
+{
+  "t": "lobby",
+  "rooms": [
+    { "id": 0, "state": "waiting", "game": "doudizhu", "gameName": "斗地主",
+      "seats": 3, "humans": 1, "robots": 0, "stake": 50, "handsPlayed": 0 }
+  ]
+}
+```
+
+### 4.3 room
+
+```json
+{
+  "t": "room",
+  "room": {
+    "id": 0, "state": "waiting", "game": "doudizhu", "gameName": "斗地主",
+    "seats": 3, "stake": 50, "host": 0,
+    "humans": 1, "robots": 0, "handsPlayed": 0, "confirmLeftMs": 0
+  },
+  "players": [
+    { "seat": 0, "name": "小明", "occupied": true, "robot": false,
+      "ready": true, "connected": true, "score": 0, "cards": -1 },
+    { "seat": 1, "name": "", "occupied": false, "robot": false,
+      "ready": false, "connected": false, "score": 0, "cards": -1 }
+  ],
+  "you": { "seat": 0, "host": true, "canStart": true, "autoplay": false }
+}
+```
+
+- `players[*].cards`：未开局为 `-1`；开局后为该座位剩余张数（公开信息）。
+- `you.canStart`：当前状态允许按「开始」（`waiting` / `settled`）。
+- `you.autoplay`：你已连续 3 次超时，当前由机器人托管你的座位。
+- `room.confirmLeftMs` 仅在 `confirm_robots` 状态大于 0。
+
+### 4.4 game（私有视图）
+
+```json
+{
+  "t": "game",
+  "view": {
+    "game": "doudizhu",
+    "seats": 3,
+    "stake": 50,
+    "round": 2,
+    "phase": "playing",
+    "landlord": 1,
+    "bidHigh": 1,
+    "bombs": 0,
+    "multiplier": 2,
+    "cardsLeft": [17, 20, 17],
+    "hand": [0, 4, 12, 52],
+    "bottom": [],
+    "lastPlayer": 0,
+    "table": { "type": "pair", "rank": 7, "cards": [28, 29] },
+    "yourTurn": false,
+    "currentSeat": 1,
+    "over": false
+  }
+}
+```
+
+字段说明：
+
+| 字段 | 斗地主 | 跑得快 |
+|------|--------|--------|
+| `phase` | `bidding` / `playing` / `over` | `playing` / `over` |
+| `landlord` | 座位号或 `null` | — |
+| `bidHigh` / `bombs` / `multiplier` | ✅ | — |
+| `cardsLeft` | 每座位剩余张数 | 同左 |
+| `hand` | **只有你自己的牌** | 同左 |
+| `bottom` | 底牌（已并入地主手牌，开局后为空数组） | — |
+| `lastPlayer` | 最后出牌者，`null` 表示自由领出 | 同左 |
+| `table` | 桌面牌型，自由领出时为 `null` | 同左 |
+| `yourTurn` / `currentSeat` / `over` | ✅ | ✅ |
+
+`table.type` 取值为 `single` / `pair` / `triple` / `triple_single` / `triple_pair` /
+`straight` / `pair_straight` / `airplane` / `airplane_single` / `airplane_pair` /
+`four_two_single` / `four_two_pair` / `bomb` / `rocket`。
+
+**安全保证**：`hand` 只包含接收者自己的牌；其他玩家的剩余张数通过 `cardsLeft` 公开，
+底牌在叫分阶段对所有人可见，分牌后清空。
+
+### 4.5 result
+
+```json
+{
+  "t": "result",
+  "winner": 1,
+  "players": [
+    { "seat": 0, "name": "小明", "delta": -4, "total": -4, "place": 3 },
+    { "seat": 1, "name": "玩家2", "delta": 8, "total": 8, "place": 1 },
+    { "seat": 2, "name": "阿强", "delta": -4, "total": -4, "place": 2 }
+  ]
+}
+```
+
+- `delta` 是本手得分，`total` 是房间内累计。
+- `place` 按本手 `delta` 从高到低排名（同分按座位顺序稳定排序）。
+- 手牌结束后状态是 `settled`；房主再发 `start` 开下一局，座位与累计分保留。
+
+### 4.6 hint
+
+```json
+{
+  "t": "hint",
+  "plays": [
+    { "type": "pair", "cards": [28, 29] },
+    { "type": "bomb", "cards": [32, 33, 34, 35] }
+  ]
+}
+```
+
+### 4.7 其他
+
+```json
+{ "t": "toast", "message": "人数不足，房主请求加入 1 个机器人，请确认" }
+{ "t": "notice", "message": "设备将在几秒后重启，请稍候重新连接" }
+{ "t": "roomClosed", "message": "房间已关闭：所有玩家已离开" }
+{ "t": "error", "message": "还有玩家未准备" }
+{ "t": "pong" }
+```
+
+## 5. 典型时序
+
+### 5.1 创建并打一手牌（3 人斗地主）
+
+```
+客户端A                        服务器
+  | -- hello {name:"小明"} -------> |
+  | <-- hello {token, games[]} ----- |
+  | -- create {game:"doudizhu"} ---> |
+  | <-- room {state:"waiting"} ----- |
+  | -- ready {ready:true} ---------> |
+  | <-- room（广播给房间）----------- |
+
+客户端B / C 分别 hello、join_room、ready
+
+客户端A:
+  | -- start ----------------------> |
+  | <-- room {state:"playing"} ------|  （房间广播）
+  | <-- game {yourTurn:true...} -----|  （各自私有视图）
+
+轮到 A:
+  | -- action {action:"play", cards:[...]} --> |
+  | <-- game（A 手牌更新，B/C 看到张数变化）---- |
+
+... 直到有人出完 ...
+
+  | <-- result {players:[...]} ------ |  （每手一次）
+  | <-- room {state:"settled"} ------ |
+```
+
+### 5.2 人数不足 + 机器人确认
+
+```
+房主: -- start -----------------------------> |
+      | <-- toast "人数不足，房主请求..." ----- |
+      | <-- room {state:"confirm_robots",
+      |          confirmLeftMs:12000} --------- |
+
+每个真人: -- vote_robots {accept:true} ------> |
+          （集齐后）
+      | <-- room {state:"playing"} ------------ |
+      | <-- game {...} ------------------------ |
+```
+
+任意一人 `accept:false` → 房间回到 `waiting`，全员收到 `toast`。
+
+### 5.3 断线重连
+
+```
+刷新前：localStorage 保存 token
+刷新后：
+  | -- hello {token:"pb..."} ------> |
+  | <-- hello {you:{room:0,seat:1}} -|
+  | <-- room {...} ----------------- |
+  | <-- game {...} ----------------- |  （立即恢复私有视图）
+```
+
+- 进行中的牌局：座位保留 **120 秒**，期间由机器人代打；重连后立即收回。
+- 等待中的房间：断开即释放座位；房间没有真人时自动关闭。
+- 已结算的房间：座位与累计分保留 120 秒。
+
+## 6. 超时与托管
+
+| 场景 | 行为 |
+|------|------|
+| 真人回合超时 | `turn_seconds + 4 秒` 后由机器人代出一手，计 1 次 strike |
+| 连续 3 次 strike | 该座位进入自动托管，`you.autoplay` 变 `true` |
+| 玩家出牌 | strike 清零，托管解除 |
+| 离线座位 | 立即由机器人代打（不等超时） |
+| 机器人回合 | 延迟 900 ms 行动，便于玩家看清 |
+| 机器人确认窗口 | 12 秒 |
+
+## 7. 已知限制
+
+- 单帧 2 KiB：当前所有动作都远小于该值，但不支持一次提交超长文本。
+- 最大 16 个逻辑连接；`httpd` 侧 13 个 socket（8 名玩家 + 管理页 + 控制）。
+- 昵称按 UTF-8 字节截断到 23 字节，可能截断多字节字符（前端把输入限制为 12 字符）。
+- 斗地主不使用叫分界面（自动叫分），`bid` 动作仅对规则引擎有意义。

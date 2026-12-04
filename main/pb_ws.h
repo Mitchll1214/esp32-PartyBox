@@ -1,0 +1,74 @@
+/*
+ * WebSocket transport and the JSON protocol dispatcher.
+ *
+ * One WebSocket endpoint (/ws) carries every client. Text frames only. The
+ * dispatcher translates protocol messages into pb_lobby_t calls and the lobby
+ * sink turns state changes back into JSON frames.
+ *
+ * Protocol summary (full reference: docs/PROTOCOL.md)
+ *   client -> server
+ *     {"t":"hello","name":"张三","token":"<optional reconnect token>"}
+ *     {"t":"rename","name":"..."}
+ *     {"t":"rooms"}
+ *     {"t":"create","game":"doudizhu","seats":3,"stake":50}
+ *     {"t":"join_room","room":0}
+ *     {"t":"leave_room"}
+ *     {"t":"ready","ready":true}
+ *     {"t":"start"}                  host only
+ *     {"t":"vote_robots","accept":true}
+ *     {"t":"action","action":"play","cards":[0,4,8]}
+ *     {"t":"action","action":"pass"}
+ *     {"t":"action","action":"bid","value":2}
+ *     {"t":"hint"}
+ *     {"t":"ping"}
+ *
+ *   server -> client
+ *     {"t":"hello","token":...,"name":...,"config":{...}}
+ *     {"t":"lobby","rooms":[...]}
+ *     {"t":"room",...}   {"t":"game","view":{...}}   {"t":"result",...}
+ *     {"t":"hint","plays":[{"type":"pair","cards":[..]}]}
+ *     {"t":"toast","message":...}  {"t":"error","message":...}
+ *     {"t":"roomClosed","message":...}  {"t":"pong"}
+ */
+#ifndef PB_WS_H
+#define PB_WS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_http_server.h"
+#include "pb/lobby.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Create the shared lobby and register the /ws handler on `server`. */
+esp_err_t pb_ws_register(httpd_handle_t server, pb_lobby_t *lobby);
+
+/* Serialise all lobby access and all WebSocket writes. Recursive. */
+void pb_ws_lock(void);
+void pb_ws_unlock(void);
+
+/* Number of clients currently connected (used by the status page). */
+int pb_ws_client_count(void);
+
+/* Broadcast a plain text notice to every connected socket (used by OTA and
+ * reboot flows so players are not surprised by a restart). */
+void pb_ws_notice(const char *message);
+
+/* Periodic driver for turn timers, robot moves and the robot consent window.
+ * Call every ~200 ms from the main task. */
+void pb_ws_tick(void);
+
+/* Socket callbacks handed to httpd_config_t before httpd_start(). The client
+ * table is filled here, so without them no message could ever be delivered. */
+void pb_ws_open_callback(httpd_handle_t hd, int sockfd);
+void pb_ws_close_callback(httpd_handle_t hd, int sockfd);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PB_WS_H */

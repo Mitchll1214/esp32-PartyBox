@@ -1,0 +1,321 @@
+# HTTP API
+
+所有接口由 ESP32 上的 `esp_http_server` 提供，默认端口 **80**，无 HTTPS。
+响应统一为 `application/json; charset=utf-8`，并带 `Cache-Control: no-store`。
+请求体上限 8 KiB（配置接口），OTA 除外。
+
+## 1. 鉴权
+
+管理类接口支持可选的 **`X-Admin-Token`** 请求头：
+
+- 设备配置中的 `admin_token` 为空 → 局域网内**任何人都可以调用**（默认，开箱即用）；
+- 设置了令牌 → 缺少或错误的请求头返回 `401`。
+
+```http
+GET /api/config
+X-Admin-Token: my-secret
+```
+
+需要鉴权的端点：`/api/config`（GET/POST）、`/api/wifi/scan`、
+`/api/restart`、`/api/factory-reset`、`/api/ota`。
+
+公开端点（游戏本身要用）：`/api/status`、`/api/rooms`、`/api/records`、
+`/api/leaderboard` 以及静态页面。
+
+## 2. 端点一览
+
+| 方法 | 路径 | 鉴权 | 用途 |
+|------|------|------|------|
+| GET | `/api/status` | — | 设备、Wi-Fi、大厅与游戏状态 |
+| GET | `/api/config` | 需要 | 读取配置（密钥被掩码） |
+| POST | `/api/config` | 需要 | 保存配置（部分字段） |
+| GET | `/api/rooms` | — | 当前房间列表 |
+| GET | `/api/records?limit=N` | — | 最近战绩，`N` 1–96，默认 20 |
+| GET | `/api/leaderboard` | — | 排行榜（最近 50 条，前 10 名） |
+| GET | `/api/wifi/scan` | 需要 | 扫描 2.4 GHz 网络 |
+| POST | `/api/restart` | 需要 | 重启设备 |
+| POST | `/api/factory-reset` | 需要 | 清除配置与战绩并重启 |
+| POST | `/api/ota` | 需要 | 上传固件 |
+| GET | `/` | — | 游戏页面 |
+| GET | `/admin` | — | 管理后台页面 |
+
+静态资源：`/index.html`、`/app.css`、`/app.js`、`/admin.html`、`/admin.css`、`/admin.js`。
+未匹配的 GET 路径会回退到 `index.html`（单页应用语义）。
+
+## 3. GET /api/status
+
+```json
+{
+  "ok": true,
+  "device": {
+    "version": "v1.0.0",
+    "partition": "factory",
+    "ota": "ok",
+    "uptimeMs": 123456,
+    "freeHeap": 91234,
+    "clients": 2
+  },
+  "wifi": {
+    "state": "connected",
+    "ip": "192.168.1.42",
+    "apIp": "192.168.4.1",
+    "rssi": -55
+  },
+  "lobby": {
+    "rooms": [
+      { "id": 0, "state": "playing", "game": "doudizhu",
+        "humans": 2, "robots": 1, "handsPlayed": 3 }
+    ],
+    "clients": 2,
+    "records": 17,
+    "roomsUsed": 1
+  },
+  "roomList": [ { "id": 0, "state": "playing", "game": "doudizhu",
+                  "gameName": "斗地主", "seats": 3, "stake": 50,
+                  "humans": 2, "robots": 1, "handsPlayed": 3, "host": 0 } ],
+  "games": [
+    { "id": "doudizhu", "name": "斗地主", "enabled": true,
+      "implemented": true, "minSeats": 3, "maxSeats": 3 },
+    { "id": "paodekuai", "name": "跑得快", "enabled": true,
+      "implemented": true, "minSeats": 3, "maxSeats": 4 },
+    { "id": "zhajinhua", "name": "炸金花", "enabled": false,
+      "implemented": false, "minSeats": 2, "maxSeats": 6 },
+    { "id": "guandan", "name": "掼蛋", "enabled": false,
+      "implemented": false, "minSeats": 4, "maxSeats": 4 },
+    { "id": "mahjong", "name": "四川麻将", "enabled": false,
+      "implemented": false, "minSeats": 4, "maxSeats": 4 }
+  ]
+}
+```
+
+- `wifi.state`：`init` / `connecting` / `connected` / `ap_fallback`。
+- `partition`：`factory` / `ota_0` / `ota_1`。
+- `device.ota`：最近一次 OTA 结果（`ok`、`aborted`、`invalid image` 等），开机时为 NVS 中的值。
+- `uptimeMs` 是自本分区启动以来的毫秒数（`esp_timer`）。
+- `lobby.rooms` 与 `roomList` 内容相近：前者用于管理统计，后者用于大厅列表。
+
+## 4. GET /api/config
+
+密钥字段不返回，只返回 `*_set` 布尔值：
+
+```json
+{
+  "ok": true,
+  "config": {
+    "version": 1,
+    "wifi": {
+      "ssid": "HomeWiFi",
+      "password_set": true,
+      "hostname": "partybox",
+      "ap_fallback": true,
+      "ap_ssid": "PartyBox-Setup"
+    },
+    "table": {
+      "stakes": [10, 50, 100, 500],
+      "robots_enabled": true,
+      "robot_confirm_required": true,
+      "robot_fill_delay_s": 15,
+      "max_rooms": 2,
+      "turn_seconds": 30,
+      "strict_rules": false,
+      "admin_token_set": false
+    },
+    "games": {
+      "doudizhu": true,
+      "paodekuai": true,
+      "zhajinhua": false,
+      "guandan": false,
+      "mahjong": false
+    }
+  }
+}
+```
+
+## 5. POST /api/config
+
+请求体是一个 JSON 对象，**只覆盖出现的字段**，其余保持不变。
+嵌套缺省时整块跳过。可写字段：
+
+```json
+{
+  "version": 1,
+  "wifi": {
+    "ssid": "HomeWiFi",
+    "password": "secret123",
+    "hostname": "partybox",
+    "ap_fallback": true,
+    "ap_ssid": "PartyBox-Setup",
+    "ap_password": "partybox"
+  },
+  "table": {
+    "stakes": [10, 50, 100, 500],
+    "robots_enabled": true,
+    "robot_confirm_required": true,
+    "robot_fill_delay_s": 15,
+    "max_rooms": 2,
+    "turn_seconds": 30,
+    "strict_rules": false,
+    "admin_token": ""
+  },
+  "games": {
+    "doudizhu": true,
+    "paodekuai": true,
+    "zhajinhua": false,
+    "guandan": false,
+    "mahjong": false
+  }
+}
+```
+
+响应：
+
+```json
+{ "ok": true, "saved": true, "wifiApplied": true }
+```
+
+- 值越界会被**钳制**到合法范围（例如 `turn_seconds` 10–120、`max_rooms` 1–2），
+  保存后返回 200；不会因为单个字段越界而整份拒绝。
+- `wifiApplied = true` 表示 SSID 或密码变化，设备已断开并开始重连（无需重启）。
+- Wi-Fi 密码长度在 1–7 之间会被清空（视为无效），留空字符串表示「不修改」的条件由前端保证：
+  管理后台在密码框为空时不发送 `password` 字段。**直接调用 API 时，发送空字符串会清空已保存的密码。**
+- `admin_token` 同理：不发送表示保持不变。
+
+## 6. GET /api/rooms
+
+```json
+{
+  "rooms": [
+    { "id": 0, "state": "waiting", "game": "paodekuai", "gameName": "跑得快",
+      "seats": 4, "stake": 100, "humans": 2, "robots": 0,
+      "handsPlayed": 0, "host": 0 }
+  ]
+}
+```
+
+`state`：`waiting` / `confirm_robots` / `playing` / `settled`。
+（`empty` 只存在于内部枚举，不会出现在列表里。）`host` 为座位号，无人时为 `null`。
+
+## 7. GET /api/records?limit=N
+
+`limit` 缺省 20；小于 1 或大于 96 时按 20 处理。返回**最新在前**：
+
+```json
+{
+  "records": [
+    {
+      "seq": 42,
+      "at": 1735689600,
+      "game": "doudizhu",
+      "rounds": 1,
+      "winner": 1,
+      "players": [
+        { "name": "小明", "score": 6, "robot": false, "place": 1 },
+        { "name": "玩家2", "score": -3, "robot": true, "place": 2 },
+        { "name": "阿强", "score": -3, "robot": false, "place": 3 }
+      ]
+    }
+  ]
+}
+```
+
+- `at` 是 Unix 秒；设备未同步到系统时间（小于 2020-01-01）时使用单调时钟折算，
+  前端会显示成相对/异常时间，这是已知限制。
+- `rounds` 是该记录所属房间已打的手数（结算时快照）。
+- 记录只保留最近 96 条（内存环形缓冲 + SPIFFS 文件压缩）。
+
+## 8. GET /api/leaderboard
+
+固定聚合最近 50 条战绩，按总分降序、同分按胜场降序，取前 10：
+
+```json
+[
+  { "name": "小明", "score": 120, "matches": 8, "wins": 5 },
+  { "name": "阿强", "score": 40, "matches": 6, "wins": 2 }
+]
+```
+
+排行榜按**昵称字符串**聚合，改名会拆成两个条目。
+
+## 9. GET /api/wifi/scan
+
+同步扫描（最多约 5 秒），最多返回 24 个网络：
+
+```json
+{
+  "ok": true,
+  "networks": [
+    { "ssid": "HomeWiFi", "rssi": -48, "secure": true },
+    { "ssid": "Guest", "rssi": -70, "secure": false }
+  ]
+}
+```
+
+扫描期间仍保持连接，但会有短暂延迟。
+
+## 10. POST /api/restart
+
+```json
+{ "ok": true, "message": "重启中" }
+```
+
+响应发出后约 800 ms 重启；同时向所有 WebSocket 客户端广播 `notice`。
+
+## 11. POST /api/factory-reset
+
+清除 NVS 中的配置与 OTA 状态、删除 SPIFFS 中的战绩文件，然后重启：
+
+```json
+{ "ok": true, "message": "已清除配置，即将重启" }
+```
+
+清除后设备以默认配置启动：无 Wi-Fi 凭据 → 开启配网热点 `PartyBox-Setup`。
+
+## 12. POST /api/ota
+
+请求体是**原始固件二进制**（`build/partybox.bin` 的内容），不是 multipart。
+
+```http
+POST /api/ota
+Content-Type: application/octet-stream
+X-Admin-Token: my-secret
+Content-Length: <文件字节数>
+
+<二进制内容>
+```
+
+处理流程：
+
+1. 选择当前未运行的分区（`ota_0` / `ota_1`）；
+2. 校验 `Content-Length` 不超过分区大小（6 MB）；
+3. 边收边写，任意一步失败即 `esp_ota_abort()`，**运行中的固件不受影响**；
+4. `esp_ota_end()` 校验镜像，失败返回 400 且不切换分区；
+5. 成功后切换启动分区，返回 200，1.5 秒后重启。
+
+响应：
+
+```json
+{ "ok": true, "message": "固件已写入，设备即将重启" }
+```
+
+| 状态码 | 场景 |
+|--------|------|
+| 400 | 固件为空、传输中断、镜像校验失败 |
+| 401 | 管理令牌错误 |
+| 413 | 固件大于分区容量 |
+| 500 | 没有可用 OTA 分区 / 写入失败 / 切换启动分区失败 |
+
+## 13. 错误格式
+
+非 2xx 的 JSON 响应统一为：
+
+```json
+{ "ok": false, "error": "需要管理令牌" }
+```
+
+`error` 为可直接展示给用户的中文提示。管理后台优先读 `error`，其次 `message`。
+
+## 14. 与 WebSocket 的分工
+
+HTTP API 只负责「设备管理」和「只读数据」（战绩、排行榜、房间快照）。
+**游戏交互全部走 WebSocket**（见 `docs/PROTOCOL.md`）：
+创建房间、准备、开局、出牌等都不提供 HTTP 版本，避免两套状态入口。

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="468" viewBox="0 0 1200 468"
+     role="img" aria-labelledby="flowTitle flowDesc">
+  <title id="flowTitle">PartyBox 数据流与私有视图隔离</title>
+  <desc id="flowDesc">上半部分是一次出牌的四段路径：浏览器发送意图，经 /ws 分派进入大厅与规则引擎，结算结果写入 NVS 配置、SPIFFS 战绩与 OTA 双分区。下半部分说明私有视图隔离：同一局的三名玩家各自只收到自己的手牌，对手仅看到剩余张数。</desc>
+
+  <rect width="1200" height="468" rx="26" fill="#0b1220"/>
+
+  <!-- 小标题 -->
+  <text x="56" y="66" font-family="&#39;Microsoft YaHei&#39;, &#39;PingFang SC&#39;, &#39;Segoe UI&#39;, sans-serif"
+        font-size="32" font-weight="700" fill="#e8eefb">一次出牌，服务器做了什么</text>
+  <text x="56" y="100" font-family="&#39;Microsoft YaHei&#39;, &#39;PingFang SC&#39;, &#39;Segoe UI&#39;, sans-serif"
+        font-size="20" fill="#93a4c2">浏览器只发送操作意图；洗牌、牌型合法性、胜负与积分全部在板子上算完再推回来。</text>
+
+  <!-- 第一段：四步路径 -->
+  <g id="pipeline" font-family="&#39;Microsoft YaHei&#39;, &#39;PingFang SC&#39;, &#39;Segoe UI&#39;, sans-serif">
+
+    <!-- 1 浏览器 -->
+    <rect x="56" y="130" width="240" height="132" rx="14" fill="#16233a" stroke="#2b3f61" stroke-width="1.5"/>
+    <text x="76" y="164" font-size="21" font-weight="600" fill="#e8eefb">手机 / 平板 / 电脑</text>
+    <text x="76" y="192" font-size="18" fill="#93a4c2">浏览器打开设备地址</text>
+    <text x="76" y="216" font-size="18" fill="#93a4c2">无需安装、无需账号</text>
+    <text x="76" y="244" font-family="Consolas, ui-monospace, monospace" font-size="18" fill="#2fbf71">http://partybox/</text>
+
+    <!-- 箭头 1 -->
+    <path d="M300 196 H 330" stroke="#2b3f61" stroke-width="2"/>
+    <path d="M330 196 l -9 -5 v 10 z" fill="#2b3f61"/>
+
+    <!-- 2 WebSocket 层 -->
+    <rect x="344" y="130" width="240" height="132" rx="14" fill="#16233a" stroke="#2b3f61" stroke-width="1.5"/>
+    <text x="364" y="164" font-size="21" font-weight="600" fill="#e8eefb">WebSocket 分派</text>
+    <text x="364" y="192" font-family="Consolas, ui-monospace, monospace" font-size="18" fill="#f5a524">main/pb_ws.c</text>
+    <text x="364" y="216" font-size="18" fill="#93a4c2">握手、鉴权、按 t 路由</text>
+    <text x="364" y="244" font-size="18" fill="#93a4c2">单帧上限 2 KiB</text>
+
+    <!-- 箭头 2 -->
+    <path d="M588 196 H 618" stroke="#2b3f61" stroke-width="2"/>
+    <path d="M618 196 l -9 -5 v 10 z" fill="#2b3f61"/>
+
+    <!-- 3 大厅与规则引擎（核心，强调） -->
+    <rect x="632" y="130" width="272" height="132" rx="14" fill="#1e2f4d" stroke="#f5a524" stroke-width="1.5"/>
+    <text x="652" y="164" font-size="21" font-weight="600" fill="#e8eefb">大厅 + 规则引擎</text>
+    <text x="652" y="192" font-family="Consolas, ui-monospace, monospace" font-size="18" fill="#f5a524">partybox_core</text>
+    <text x="652" y="216" font-size="18" fill="#93a4c2">房间 · 座位 · 超时 · 结算</text>
+    <text x="652" y="244" font-size="18" fill="#2fbf71">纯 C，不依赖 ESP-IDF</text>
+
+    <!-- 箭头 3 -->
+    <path d="M908 196 H 938" stroke="#2b3f61" stroke-width="2"/>
+    <path d="M938 196 l -9 -5 v 10 z" fill="#2b3f61"/>
+
+    <!-- 4 持久化 -->
+    <rect x="952" y="130" width="192" height="132" rx="14" fill="#16233a" stroke="#2b3f61" stroke-width="1.5"/>
+    <text x="972" y="164" font-size="21" font-weight="600" fill="#e8eefb">掉电不丢</text>
+    <text x="972" y="192" font-size="18" fill="#93a4c2">NVS 配置</text>
+    <text x="972" y="216" font-size="18" fill="#93a4c2">SPIFFS 战绩</text>
+    <text x="972" y="244" font-size="18" fill="#93a4c2">OTA 双分区</text>
+  </g>
+
+  <!-- 分隔 -->
+  <line x1="56" y1="292" x2="1144" y2="292" stroke="#2b3f61" stroke-width="1"/>
+
+  <!-- 第二段：私有视图隔离 -->
+  <g id="isolation" font-family="&#39;Microsoft YaHei&#39;, &#39;PingFang SC&#39;, &#39;Segoe UI&#39;, sans-serif">
+    <text x="56" y="330" font-size="21" font-weight="600" fill="#e8eefb">私有视图隔离：同一局，三条不同的 game 消息</text>
+    <text x="56" y="358" font-size="18" fill="#93a4c2">服务端按座位裁剪后才推送，浏览器拿不到别人的手牌。</text>
+
+    <!-- 座位 0 -->
+    <g transform="translate(56 380)">
+      <text x="0" y="14" font-size="18" fill="#93a4c2">座位 0</text>
+      <!-- 自己的牌：可见 -->
+      <rect x="76" y="0" width="26" height="34" rx="4" fill="#fdfdfb"/>
+      <rect x="92" y="0" width="26" height="34" rx="4" fill="#fdfdfb"/>
+      <rect x="108" y="0" width="26" height="34" rx="4" fill="#fdfdfb"/>
+      <rect x="124" y="0" width="26" height="34" rx="4" fill="#fdfdfb"/>
+      <text x="164" y="24" font-size="18" fill="#2fbf71">自己的手牌可见</text>
+    </g>
+
+    <g transform="translate(456 380)">
+      <text x="0" y="14" font-size="18" fill="#93a4c2">座位 1</text>
+      <rect x="76" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="92" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="108" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="124" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <text x="164" y="24" font-size="18" fill="#93a4c2">只见剩余张数</text>
+    </g>
+
+    <g transform="translate(856 380)">
+      <text x="0" y="14" font-size="18" fill="#93a4c2">座位 2</text>
+      <rect x="76" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="92" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="108" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <rect x="124" y="0" width="26" height="34" rx="4" fill="#1e2f4d" stroke="#2b3f61" stroke-width="1.5"/>
+      <text x="164" y="24" font-size="18" fill="#93a4c2">只见剩余张数</text>
+    </g>
+  </g>
+</svg>

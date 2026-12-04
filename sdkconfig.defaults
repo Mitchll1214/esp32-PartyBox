@@ -1,0 +1,46 @@
+# PartyBox defaults - ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM)
+#
+# `idf.py set-target esp32s3` merges these values into sdkconfig; they only
+# apply to a fresh build. Everything here can be overridden with menuconfig.
+
+# --- target ---------------------------------------------------------------
+CONFIG_IDF_TARGET="esp32s3"
+
+# --- flash ----------------------------------------------------------------
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# --- PSRAM (N16R8 uses octal SPI PSRAM) ----------------------------------
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+
+# --- partition table ------------------------------------------------------
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# --- application ----------------------------------------------------------
+# The web client is embedded, so the image grows with it; keep the main task
+# comfortable and silence nothing important.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_HZ=1000
+
+# --- HTTP server ----------------------------------------------------------
+# Eight players plus an admin browser at the same time.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+# /ws is an esp_http_server WebSocket endpoint; without this the handlers are
+# compiled out and every frame is dropped.
+CONFIG_HTTPD_WS_SUPPORT=y
+# httpd asks lwip for 13 sockets (8 players + admin + control); the lwip
+# default of 10 would make httpd_start() fail.
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# --- log ------------------------------------------------------------------
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# --- mbedTLS: OTA only needs the image hash, not TLS ----------------------
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
