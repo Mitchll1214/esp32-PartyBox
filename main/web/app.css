@@ -193,6 +193,15 @@ input:focus, select:focus { border-color: var(--accent); }
 .opponent .nm { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opponent .cnt { font-size: 12px; color: var(--muted); }
 .opponent .role { font-size: 11px; color: var(--accent); }
+.opponent .melds { display: flex; flex-wrap: wrap; gap: 3px; justify-content: center; margin-top: 3px; }
+.opponent .meld {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(255,255,255,.08);
+  color: var(--text);
+}
+.opponent.out { opacity: .5; }
 
 .table-center {
   min-height: 120px;
@@ -242,6 +251,47 @@ input:focus, select:focus { border-color: var(--accent); }
 .pcard.sel { transform: translateY(-12px); box-shadow: 0 6px 14px rgba(0,0,0,.45); border-color: var(--accent); }
 .pcard.dim { opacity: .35; }
 .pcard.joker .r { font-size: 11px; writing-mode: vertical-rl; letter-spacing: 1px; }
+
+/* ---------- mahjong tiles ---------- */
+
+.mtile {
+  width: calc(var(--card-w) - 6px);
+  height: var(--card-h);
+  border-radius: 6px;
+  background: #f6f2e6;
+  color: #1b1b1b;
+  border: 1px solid #cfc6ac;
+  border-bottom-width: 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-weight: 700;
+  user-select: none;
+  cursor: pointer;
+  transition: transform .1s ease, box-shadow .1s ease;
+}
+.mtile.small { width: 28px; height: 40px; border-bottom-width: 2px; }
+.mtile .r { font-size: 15px; line-height: 1; }
+.mtile .s { font-size: 13px; line-height: 1; }
+.mtile.small .r { font-size: 12px; }
+.mtile.small .s { font-size: 10px; }
+.mtile.wan { color: #b3322c; }
+.mtile.tiao { color: #1f7a45; }
+.mtile.tong { color: #1d4f9e; }
+.mtile.sel { transform: translateY(-12px); box-shadow: 0 6px 14px rgba(0,0,0,.45); border-color: var(--accent); }
+
+.pile { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.pile .who { font-size: 10px; color: var(--muted); }
+
+select.mini {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  font-size: 13px;
+  border-radius: 8px;
+}
 
 /* ---------- mine ---------- */
 

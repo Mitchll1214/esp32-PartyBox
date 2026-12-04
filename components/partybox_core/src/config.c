@@ -73,7 +73,7 @@ void pb_config_defaults(pb_config_t *cfg)
     cfg->strict_rules = false;
     cfg->admin_token[0] = '\0';
     for (int i = 0; i < PB_GAME_COUNT; i++) {
-        cfg->game_enabled[i] = (i == PB_GAME_DOUDIZHU || i == PB_GAME_PAODEKUAI);
+        cfg->game_enabled[i] = true;
     }
 }
 

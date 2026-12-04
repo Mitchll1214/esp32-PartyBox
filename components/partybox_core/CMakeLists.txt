@@ -17,6 +17,10 @@ idf_component_register(
         "src/lobby.c"
         "src/paodekuai.c"
         "src/records.c"
+        "src/tiles.c"
+        "src/zhajinhua.c"
+        "src/guandan.c"
+        "src/mahjong.c"
     INCLUDE_DIRS "include"
 )
 

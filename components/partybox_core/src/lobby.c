@@ -384,6 +384,7 @@ static bool room_begin_hand(pb_lobby_t *l, pb_room_t *r, const char **err)
     rules.pdk_remove_twos = true;
     rules.pdk_remove_jokers = true;
     rules.pdk_spade3_leads = true;
+    rules.gd_level_no = r->gd_level_no;
 
     r->seed = (r->seed ? r->seed * 6364136223846793005ULL + 1442695040888963407ULL
                        : 0x1234567890ABCDEFULL);
@@ -1132,7 +1133,7 @@ bool pb_lobby_rematch(pb_lobby_t *l, uint8_t conn, const char **err)
 }
 
 bool pb_lobby_action(pb_lobby_t *l, uint8_t conn, const char *type, pb_cards_t cards,
-                     uint8_t value, const char **err)
+                     const pb_tiles_t *tiles, uint8_t value, const char **err)
 {
     if (err) {
         *err = NULL;
@@ -1151,7 +1152,7 @@ bool pb_lobby_action(pb_lobby_t *l, uint8_t conn, const char *type, pb_cards_t c
         return false;
     }
     uint8_t seat = l->conns[conn].seat;
-    if (!pb_game_action(&r->game_state, seat, type, cards, value, err)) {
+    if (!pb_game_action(&r->game_state, seat, type, cards, tiles, value, err)) {
         return false;
     }
     r->seat[seat].strikes = 0;
@@ -1196,6 +1197,12 @@ static void room_settle(pb_lobby_t *l, pb_room_t *r)
     }
     for (int i = 0; i < r->seats; i++) {
         r->seat[order[i]].place = (uint8_t)(i + 1);
+    }
+
+    /* Guandan carries the level the winning team reached into the next hand;
+     * the match is over once a team passes A. */
+    if (r->game == PB_GAME_GUANDAN && r->game_state.started) {
+        r->gd_level_no = r->game_state.u.gd.level_no;
     }
 
     pb_record_t rec;
@@ -1371,18 +1378,16 @@ void pb_lobby_hint(pb_lobby_t *l, uint8_t conn, char *out, size_t cap)
     pb_room_t *r = room_of_conn(l, conn);
     if (r && r->state == PB_ROOM_PLAYING) {
         uint8_t seat = l->conns[conn].seat;
-        pb_combo_t plays[24];
+        pb_hint_t plays[24];
         int n = pb_game_hint(&r->game_state, seat, plays, 24);
         for (int i = 0; i < n; i++) {
             pb_json_obj_open(&j);
             pb_json_key(&j, "type");
-            pb_json_str(&j, pb_combo_type_name(plays[i].type));
+            pb_json_str(&j, plays[i].type);
             pb_json_key(&j, "cards");
             pb_json_arr_open(&j);
-            uint8_t ids[PB_CARD_COUNT];
-            int k = pb_cards_to_array(plays[i].cards, ids, PB_CARD_COUNT);
-            for (int c = 0; c < k; c++) {
-                pb_json_int(&j, ids[c]);
+            for (int c = 0; c < plays[i].count; c++) {
+                pb_json_int(&j, plays[i].ids[c]);
             }
             pb_json_arr_close(&j);
             pb_json_obj_close(&j);

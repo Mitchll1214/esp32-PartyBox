@@ -78,12 +78,12 @@ X-Admin-Token: my-secret
       "implemented": true, "minSeats": 3, "maxSeats": 3 },
     { "id": "paodekuai", "name": "跑得快", "enabled": true,
       "implemented": true, "minSeats": 3, "maxSeats": 4 },
-    { "id": "zhajinhua", "name": "炸金花", "enabled": false,
-      "implemented": false, "minSeats": 2, "maxSeats": 6 },
-    { "id": "guandan", "name": "掼蛋", "enabled": false,
-      "implemented": false, "minSeats": 4, "maxSeats": 4 },
-    { "id": "mahjong", "name": "四川麻将", "enabled": false,
-      "implemented": false, "minSeats": 4, "maxSeats": 4 }
+    { "id": "zhajinhua", "name": "炸金花", "enabled": true,
+      "implemented": true, "minSeats": 2, "maxSeats": 6 },
+    { "id": "guandan", "name": "掼蛋", "enabled": true,
+      "implemented": true, "minSeats": 4, "maxSeats": 4 },
+    { "id": "mahjong", "name": "四川麻将", "enabled": true,
+      "implemented": true, "minSeats": 4, "maxSeats": 4 }
   ]
 }
 ```
@@ -123,9 +123,9 @@ X-Admin-Token: my-secret
     "games": {
       "doudizhu": true,
       "paodekuai": true,
-      "zhajinhua": false,
-      "guandan": false,
-      "mahjong": false
+      "zhajinhua": true,
+      "guandan": true,
+      "mahjong": true
     }
   }
 }
@@ -160,9 +160,9 @@ X-Admin-Token: my-secret
   "games": {
     "doudizhu": true,
     "paodekuai": true,
-    "zhajinhua": false,
-    "guandan": false,
-    "mahjong": false
+    "zhajinhua": true,
+    "guandan": true,
+    "mahjong": true
   }
 }
 ```

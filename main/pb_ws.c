@@ -11,6 +11,7 @@
 
 #include "pb/json.h"
 #include "pb/jsonp.h"
+#include "pb/tiles.h"
 #include "pb_storage.h"
 
 static const char *TAG = "pb_ws";
@@ -351,17 +352,22 @@ static void handle_message(int fd, uint8_t conn, pb_jsonp_value_t *root)
             return;
         }
         pb_cards_t cards = 0;
+        pb_tiles_t tiles;
+        pb_tiles_clear(&tiles);
         const pb_jsonp_value_t *arr = pb_jsonp_get(root, "cards");
         if (arr && arr->type == PB_JSONP_ARRAY) {
             for (const pb_jsonp_value_t *v = arr->first_child; v; v = v->next_sibling) {
                 long id = (long)v->number;
                 if (v->type == PB_JSONP_NUMBER && id >= 0 && id < PB_CARD_COUNT) {
                     cards |= pb_card_bit((uint8_t)id);
+                    /* The same id is a valid tile kind, so the multi-deck games
+                     * read the identical client message. */
+                    pb_tiles_add(&tiles, (uint8_t)id, 1);
                 }
             }
         }
         uint8_t value = (uint8_t)pb_jsonp_get_int(root, "value", 0);
-        if (!pb_lobby_action(s_lobby, conn, action, cards, value, &err)) {
+        if (!pb_lobby_action(s_lobby, conn, action, cards, &tiles, value, &err)) {
             pb_json_t j;
             pb_json_init(&j, s_scratch, sizeof(s_scratch));
             pb_json_obj_open(&j);

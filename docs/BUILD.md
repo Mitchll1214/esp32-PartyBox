@@ -229,11 +229,11 @@ CC=gcc sh tools/host_test.sh
 == host test build (cc)
 == running
 ...
-764 passed, 0 failed
+1606 passed, 0 failed
 ```
 
 脚本把中间产物写到 `$TMPDIR/pb_host_test`，不污染仓库。
-测试覆盖牌模型、牌型、两款游戏完整对局、JSON、配置、战绩、大厅、机器人确认、
+测试覆盖牌模型、牌型、五款游戏完整对局、JSON、配置、战绩、大厅、机器人确认、
 断线重连与结算。任何一处规则改动都应先跑这套测试。
 
 ## 9. 常用构建问题速查

@@ -22,6 +22,14 @@
 见 `docs/RULES.md`。简而言之：`3..2` 为 rank 0..12，`id = rank*4 + suit`；
 小王 `52`，大王 `53`。客户端发送牌时用**整数数组**，例如 `[0, 1, 52]`。
 
+两副牌的游戏（掼蛋）与麻将同样用整数数组，重复的 ID 表示两张不同的牌：
+
+| 游戏 | 牌 ID 空间 |
+|------|-----------|
+| 斗地主 / 跑得快 / 炸金花 | `0..51` 普通牌，`52`/`53` 大小王（炸金花不用王） |
+| 掼蛋 | 同上，两副牌，每个 ID 最多出现 2 次 |
+| 四川麻将 | `0..8` 万（一万..九万），`9..17` 条，`18..26` 筒，每张最多 4 次 |
+
 ## 3. 客户端 → 服务端
 
 | `t` | 字段 | 说明 |
@@ -35,9 +43,19 @@
 | `ready` | `ready`(bool，默认 true) | 准备 / 取消准备 |
 | `start` | — | 房主开局；已结算时为「再来一局」 |
 | `vote_robots` | `accept`(bool) | 对机器人补位请求投票 |
-| `action` | `action`("play"/"pass"/"bid") `cards`(int[]) `value`(int) | 出牌 / 过牌 / 叫分 |
+| `action` | `action` `cards`(int[]) `value`(int) | 见下表，动词按游戏而定 |
 | `hint` | — | 请求提示（最多 24 种合法牌型） |
 | `ping` | — | 心跳，服务端回 `pong` |
+
+`action` 的动词：
+
+| 游戏 | `action` | 附带的 `cards` / `value` |
+|------|----------|--------------------------|
+| 斗地主 | `play` / `pass` | `cards` 为牌 ID 数组 |
+| 跑得快 | `play` / `pass` | `cards` 为牌 ID 数组 |
+| 炸金花 | `look` / `call` / `raise` / `fold` / `compare` | `raise` 的 `value` 为底注倍数，`compare` 的 `value` 为目标座位 |
+| 掼蛋 | `play` / `pass` | `cards` 为牌 ID 数组（允许重复 ID） |
+| 四川麻将 | `dingque` / `discard` / `peng` / `gang` / `hu` / `pass` | `dingque` 的 `value` 为 0..2（万/条/筒），`discard` 的 `cards` 恰好一张 |
 
 ### 3.1 hello
 
@@ -57,13 +75,14 @@
 { "t": "create", "game": "doudizhu", "seats": 3, "stake": 50 }
 ```
 
-- `game` 取 `doudizhu` / `paodekuai`（其余 slug 存在但未实现）。
+- `game` 取 `doudizhu` / `paodekuai` / `zhajinhua` / `guandan` / `mahjong`，
+  且必须在大厅 `games[].enabled` 与 `implemented` 都为 `true` 时才可创建。
 - `seats` 超出该游戏范围时回退到默认人数。
 - `stake` 为 0 时使用 `default_stake[0]`。
 - 创建者自动坐 0 号位、成为房主、并处于「已准备」状态。
 - 每人同一时间只能在一个房间里；房间数受 `max_rooms`（1–2）限制。
 
-失败（房间已满/游戏未实现/已在别的房间）：
+失败（游戏被关闭 / 房间数已达上限 / 已在别的房间）：
 
 ```json
 { "t": "error", "message": "房间数量已达上限或游戏不可用" }
@@ -104,6 +123,8 @@
 ```
 
 服务端按当前桌面与手牌计算合法出牌，按「代价最小」排序返回。
+提示只覆盖出牌类游戏（斗地主 / 跑得快 / 掼蛋）；炸金花与四川麻将的动作以按钮
+呈现，`hint` 返回空的 `plays` 数组。
 
 ## 4. 服务端 → 客户端
 
@@ -207,26 +228,61 @@
 }
 ```
 
-字段说明：
+字段说明（斗地主 / 跑得快 / 掼蛋共用一段，炸金花与麻将是各自的视图）：
 
-| 字段 | 斗地主 | 跑得快 |
-|------|--------|--------|
-| `phase` | `bidding` / `playing` / `over` | `playing` / `over` |
-| `landlord` | 座位号或 `null` | — |
-| `bidHigh` / `bombs` / `multiplier` | ✅ | — |
-| `cardsLeft` | 每座位剩余张数 | 同左 |
-| `hand` | **只有你自己的牌** | 同左 |
-| `bottom` | 底牌（已并入地主手牌，开局后为空数组） | — |
-| `lastPlayer` | 最后出牌者，`null` 表示自由领出 | 同左 |
-| `table` | 桌面牌型，自由领出时为 `null` | 同左 |
-| `yourTurn` / `currentSeat` / `over` | ✅ | ✅ |
+| 字段 | 斗地主 | 跑得快 | 掼蛋 |
+|------|--------|--------|------|
+| `phase` | `bidding` / `playing` / `over` | `playing` / `over` | `playing` / `over` |
+| `landlord` | 座位号或 `null` | — | — |
+| `bidHigh` / `bombs` / `multiplier` | ✅ | — | — |
+| `level` / `levelRank` / `promoted` / `matchOver` | — | — | 级数 0..12、级牌 rank、本局升级数、是否过 A |
+| `finishOrder` | — | — | 已出完的座位，按名次排列 |
+| `cardsLeft` | 每座位剩余张数 | 同左 | 同左 |
+| `hand` | **只有你自己的牌** | 同左 | 同左（允许重复 ID） |
+| `bottom` | 底牌（开局后为空数组） | — | — |
+| `lastPlayer` | 最后出牌者，`null` 表示自由领出 | 同左 | 同左 |
+| `table` | 桌面牌型，自由领出时为 `null` | 同左 | `cards` 为牌 ID 数组，`type` 用掼蛋牌型名 |
+| `yourTurn` / `currentSeat` / `over` | ✅ | ✅ | ✅ |
 
 `table.type` 取值为 `single` / `pair` / `triple` / `triple_single` / `triple_pair` /
 `straight` / `pair_straight` / `airplane` / `airplane_single` / `airplane_pair` /
-`four_two_single` / `four_two_pair` / `bomb` / `rocket`。
+`four_two_single` / `four_two_pair` / `bomb` / `rocket`；掼蛋另外使用
+`triple_pair`（三带二）、`steel_plate`（钢板）、`straight_flush`（同花顺）、
+`joker_bomb`（四王炸）。
 
-**安全保证**：`hand` 只包含接收者自己的牌；其他玩家的剩余张数通过 `cardsLeft` 公开，
-底牌在叫分阶段对所有人可见，分牌后清空。
+**炸金花视图**（`game: "zhajinhua"`）：
+
+| 字段 | 说明 |
+|------|------|
+| `phase` | `betting` / `over` |
+| `pot` / `blind` / `ante` / `maxRaise` | 底池、当前注额、初始底注、加注上限（底注倍数） |
+| `cardsLeft` | 每座位剩余张数（未看牌时也是 3） |
+| `folded` / `looked` / `bets` | 每座位是否弃牌 / 已看牌 / 累计投入 |
+| `lookedAtHand` | 你自己是否已看牌 |
+| `callCost` | 你当前跟注需要付的分 |
+| `hand` / `handType` | **只有看过牌**才有，`handType` 为 `散牌` 等中文牌型名 |
+| `lastCompare` | 最近一次比牌 `{winner, loser}`，没有则为 `null` |
+
+**四川麻将视图**（`game: "mahjong"`）：
+
+| 字段 | 说明 |
+|------|------|
+| `phase` | `dingque` / `playing` / `over` |
+| `dealer` / `wall` | 庄家座位、牌墙剩余张数 |
+| `dingque` | 每座位定缺的花色（0 万 / 1 条 / 2 筒），未定为 `null` |
+| `cardsLeft` / `meldCount` | 每座位手牌张数、副露组数 |
+| `melds` | 每座位的副露 `[{type:"peng"/"gang", tile, from}]` |
+| `hu` | 每座位是否已胡（血战到底后仍留在桌上） |
+| `winners` | 已胡记录 `[{seat, type, fan, tile, zimo}]` |
+| `discards` | 牌河 `[{tile, from}]` |
+| `hand` | **只有你自己的牌**（牌 ID，最多 4 张重复） |
+| `pending` | 当前响应窗口 `{type:"hu"/"peng"/"gang", tile, from, seat}`，无则为 `null` |
+
+`pending.seat` 是**当前轮到响应的座位**（服务端逐个询问），只有该座位能提交
+`hu` / `peng` / `gang` / `pass`；其他客户端只显示「等待」。
+
+**安全保证**：`hand` 只包含接收者自己的牌；其他玩家的剩余张数通过 `cardsLeft` 公开。
+炸金花的手牌与牌型在你付费看牌前不会下发；底牌在叫分阶段对所有人可见，分牌后清空。
 
 ### 4.5 result
 
@@ -346,3 +402,6 @@
 - 最大 16 个逻辑连接；`httpd` 侧 13 个 socket（8 名玩家 + 管理页 + 控制）。
 - 昵称按 UTF-8 字节截断到 23 字节，可能截断多字节字符（前端把输入限制为 12 字符）。
 - 斗地主不使用叫分界面（自动叫分），`bid` 动作仅对规则引擎有意义。
+- 掼蛋不做「逢人配」，也不做进贡 / 还贡；四家固定 0 号位开局。
+- 四川麻将不做吃，番型为简化版；响应窗口按座位逐个询问。
+- 炸金花不做闷牌，达到 `max_rounds` 强制摊牌。

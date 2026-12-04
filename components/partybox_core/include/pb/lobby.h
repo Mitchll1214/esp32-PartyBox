@@ -102,6 +102,7 @@ typedef struct {
     uint64_t robot_deadline_ms;
     uint32_t hands_played;
     uint64_t seed;         /* advances every hand */
+    uint8_t gd_level_no;   /* Guandan level carried into the next hand, 0 = 2 */
     pb_room_seat_t seat[PB_MAX_SEATS];
     pb_game_t game_state;
     pb_record_t pending_record; /* filled at settle time */
@@ -195,9 +196,11 @@ void pb_lobby_close_room(pb_lobby_t *l, uint8_t room, const char *reason);
 
 /* ---- play ---------------------------------------------------------------- */
 
-/* Play / pass / bid for the calling connection. */
+/* Play / pass / bid for the calling connection. `cards` carries the 54-bit
+ * selection used by Dou Dizhu / Pao De Kuai; `tiles` carries the same selection
+ * for the multi-deck games (Guandan, Mahjong). Either may be NULL/0. */
 bool pb_lobby_action(pb_lobby_t *l, uint8_t conn, const char *type, pb_cards_t cards,
-                     uint8_t value, const char **err);
+                     const pb_tiles_t *tiles, uint8_t value, const char **err);
 
 /* Hint for the calling connection: writes a JSON array of card bitmaps. */
 void pb_lobby_hint(pb_lobby_t *l, uint8_t conn, char *out, size_t cap);

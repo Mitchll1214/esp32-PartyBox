@@ -18,11 +18,15 @@
 #include "pb/config.h"
 #include "pb/doudizhu.h"
 #include "pb/game.h"
+#include "pb/guandan.h"
 #include "pb/json.h"
 #include "pb/jsonp.h"
 #include "pb/lobby.h"
+#include "pb/mahjong.h"
 #include "pb/paodekuai.h"
 #include "pb/records.h"
+#include "pb/tiles.h"
+#include "pb/zhajinhua.h"
 
 static int g_pass;
 static int g_fail;
@@ -552,6 +556,772 @@ static void test_paodekuai(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* zhajinhua                                                                 */
+
+/* card id helper: rank 0..12 = 3..2, suit 0=spade 1=heart 2=club 3=diamond */
+static pb_cards_t zjh_cards(int r0, int s0, int r1, int s1, int r2, int s2)
+{
+    return pb_card_bit((uint8_t)(r0 * 4 + s0)) | pb_card_bit((uint8_t)(r1 * 4 + s1)) |
+           pb_card_bit((uint8_t)(r2 * 4 + s2));
+}
+
+static void test_zhajinhua(void)
+{
+    CASE("zjh hand types");
+    pb_zjh_hand_t h;
+    CHECK(pb_zjh_eval(zjh_cards(0, 0, 1, 0, 2, 0), &h));
+    CHECK_EQ(h.type, PB_ZJH_STRAIGHT_FLUSH);
+    CHECK_EQ(h.high, 2);
+    CHECK(pb_zjh_eval(zjh_cards(5, 0, 5, 1, 5, 2), &h));
+    CHECK_EQ(h.type, PB_ZJH_TRIPS);
+    CHECK_EQ(h.high, 5);
+    CHECK(pb_zjh_eval(zjh_cards(0, 1, 5, 1, 9, 1), &h));
+    CHECK_EQ(h.type, PB_ZJH_FLUSH);
+    CHECK_EQ(h.high, 9);
+    CHECK(pb_zjh_eval(zjh_cards(7, 0, 7, 2, 12, 3), &h));
+    CHECK_EQ(h.type, PB_ZJH_PAIR);
+    CHECK_EQ(h.high, 7);
+    CHECK(pb_zjh_eval(zjh_cards(2, 0, 6, 1, 10, 2), &h));
+    CHECK_EQ(h.type, PB_ZJH_HIGH);
+    CHECK_EQ(h.high, 10);
+
+    CASE("zjh A-2-3 straight");
+    CHECK(pb_zjh_eval(zjh_cards(11, 0, 12, 1, 0, 2), &h));
+    CHECK_EQ(h.type, PB_ZJH_STRAIGHT);
+    CHECK_EQ(h.high, PB_RANK_3);
+    pb_zjh_hand_t straight_4;
+    CHECK(pb_zjh_eval(zjh_cards(1, 0, 2, 1, 3, 2), &straight_4));
+    CHECK_EQ(straight_4.type, PB_ZJH_STRAIGHT);
+    CHECK(pb_zjh_compare(&straight_4, &h) > 0); /* 4-5-6 beats A-2-3 */
+
+    CASE("zjh rejects bad hands");
+    CHECK(!pb_zjh_eval(pb_card_bit(0) | pb_card_bit(1), &h));
+    CHECK(!pb_zjh_eval(pb_card_bit(PB_CARD_JOKER_SMALL) | pb_card_bit(0) | pb_card_bit(1), &h));
+
+    CASE("zjh hand order");
+    pb_zjh_hand_t sf, trips, flush, straight, pair, high;
+    pb_zjh_eval(zjh_cards(0, 0, 1, 0, 2, 0), &sf);
+    pb_zjh_eval(zjh_cards(5, 0, 5, 1, 5, 2), &trips);
+    pb_zjh_eval(zjh_cards(0, 1, 5, 1, 9, 1), &flush);
+    pb_zjh_eval(zjh_cards(4, 0, 5, 1, 6, 2), &straight);
+    pb_zjh_eval(zjh_cards(7, 0, 7, 2, 12, 3), &pair);
+    pb_zjh_eval(zjh_cards(2, 0, 6, 1, 10, 2), &high);
+    CHECK(pb_zjh_compare(&trips, &sf) > 0);
+    CHECK(pb_zjh_compare(&sf, &flush) > 0);
+    CHECK(pb_zjh_compare(&flush, &straight) > 0);
+    CHECK(pb_zjh_compare(&straight, &pair) > 0);
+    CHECK(pb_zjh_compare(&pair, &high) > 0);
+    /* kicker order inside a pair */
+    pb_zjh_hand_t pair_low;
+    pb_zjh_eval(zjh_cards(3, 0, 3, 1, 12, 2), &pair_low);
+    CHECK(pb_zjh_compare(&pair, &pair_low) > 0);
+    /* equal ranks and equal suits cannot happen with one deck, but a full tie
+     * must still compare as 0 rather than random */
+    CHECK_EQ(pb_zjh_compare(&pair, &pair), 0);
+
+    CASE("zjh deal");
+    pb_zjh_config_t cfg;
+    pb_zjh_config_default(&cfg, 4);
+    cfg.ante = 10;
+    static pb_zjh_t z;
+    pb_zjh_start(&z, &cfg, 2024);
+    CHECK_EQ(z.phase, PB_ZJH_PHASE_BETTING);
+    CHECK_EQ(z.active_count, 4);
+    CHECK_EQ(z.pot, 40);
+    CHECK_EQ(z.seats, 4);
+    pb_cards_t seen = 0;
+    for (int s = 0; s < 4; s++) {
+        CHECK_EQ(pb_cards_count(z.hands[s]), PB_ZJH_HAND);
+        CHECK_EQ(seen & z.hands[s], 0);
+        seen |= z.hands[s];
+    }
+    CHECK_EQ(pb_cards_count(seen), 12);
+    /* no jokers ever */
+    CHECK_EQ(seen & (pb_card_bit(PB_CARD_JOKER_SMALL) | pb_card_bit(PB_CARD_JOKER_BIG)), 0);
+    /* same seed, same deal */
+    pb_zjh_t z2;
+    pb_zjh_start(&z2, &cfg, 2024);
+    for (int s = 0; s < 4; s++) {
+        CHECK(z.hands[s] == z2.hands[s]);
+    }
+
+    CASE("zjh betting rules");
+    pb_zjh_start(&z, &cfg, 11);
+    const char *reason = NULL;
+    uint8_t me = z.current;
+    CHECK_EQ(pb_zjh_call_cost(&z, me), 10);
+    pb_zjh_action_t look = {.type = PB_ZJH_ACTION_LOOK, .value = 0};
+    CHECK(pb_zjh_action(&z, me, &look, &reason));
+    CHECK(z.looked[me]);
+    CHECK_EQ(z.current, me); /* looking does not pass the turn */
+    CHECK_EQ(pb_zjh_call_cost(&z, me), 20);
+    CHECK(!pb_zjh_action(&z, me, &look, &reason)); /* cannot look twice */
+
+    pb_zjh_action_t call = {.type = PB_ZJH_ACTION_CALL, .value = 0};
+    CHECK(pb_zjh_action(&z, me, &call, &reason));
+    CHECK_EQ(z.pot, 60);
+    CHECK_EQ(z.current, (uint8_t)((me + 1) % 4));
+
+    /* raise limits */
+    uint8_t raiser = z.current;
+    pb_zjh_action_t raise = {.type = PB_ZJH_ACTION_RAISE, .value = 0};
+    CHECK(!pb_zjh_action(&z, raiser, &raise, &reason));
+    raise.value = (uint8_t)(z.cfg.max_raise_units + 1);
+    CHECK(!pb_zjh_action(&z, raiser, &raise, &reason));
+    raise.value = 3;
+    CHECK(pb_zjh_action(&z, raiser, &raise, &reason));
+    CHECK_EQ(z.stake, 30);
+    /* the raise reopens the round for the players that already called */
+    CHECK(!z.acted[me]);
+
+    CASE("zjh fold and compare");
+    pb_zjh_start(&z, &cfg, 77);
+    pb_zjh_action_t fold = {.type = PB_ZJH_ACTION_FOLD, .value = 0};
+    uint8_t folder = z.current;
+    CHECK(pb_zjh_action(&z, folder, &fold, &reason));
+    CHECK_EQ(z.active_count, 3);
+    CHECK(z.folded[folder]);
+    CHECK_EQ(pb_zjh_cards_left(&z, folder), 0);
+    CHECK_EQ(pb_zjh_cards_left(&z, (uint8_t)((folder + 1) % 4)), PB_ZJH_HAND);
+
+    pb_zjh_action_t compare = {.type = PB_ZJH_ACTION_COMPARE, .value = folder};
+    CHECK(!pb_zjh_action(&z, z.current, &compare, &reason)); /* target folded */
+    uint8_t seeker = z.current;
+    for (uint8_t s = 0; s < z.seats; s++) {
+        if (s != seeker && !z.folded[s]) {
+            compare.value = s;
+            break;
+        }
+    }
+    uint32_t pot_before = z.pot;
+    CHECK(pb_zjh_action(&z, seeker, &compare, &reason));
+    CHECK(z.pot > pot_before);
+    CHECK(z.active_count == 2);
+    CHECK(z.last_compare_winner != 0xFF);
+    CHECK(z.folded[z.last_compare_loser]);
+    pb_zjh_hand_t mine, theirs;
+    pb_zjh_eval(z.hands[seeker], &mine);
+    pb_zjh_eval(z.hands[z.last_compare_winner], &theirs);
+    CHECK(pb_zjh_compare(&mine, &theirs) <= 0); /* the winner really was stronger */
+
+    CASE("zjh rejects out of turn and bad seats");
+    pb_zjh_start(&z, &cfg, 5);
+    uint8_t wrong = (uint8_t)((z.current + 1) % 4);
+    CHECK(!pb_zjh_action(&z, wrong, &call, &reason));
+    CHECK(!pb_zjh_action(&z, (uint8_t)z.seats, &call, &reason));
+
+    CASE("zjh full self play 2..6");
+    for (int seats = 2; seats <= 6; seats++) {
+        pb_zjh_config_t c;
+        pb_zjh_config_default(&c, (uint8_t)seats);
+        c.ante = 10;
+        static pb_zjh_t g;
+        pb_zjh_start(&g, &c, 1234u + (uint64_t)seats);
+        int guard = 0;
+        while (!g.finished && guard++ < 4000) {
+            uint8_t seat = g.current;
+            pb_zjh_action_t a;
+            memset(&a, 0, sizeof(a));
+            if (!g.looked[seat] && (g.round >= 2 || g.stake >= 40u)) {
+                a.type = PB_ZJH_ACTION_LOOK;
+            } else {
+                pb_zjh_hand_t hand;
+                bool ok = pb_zjh_eval(g.hands[seat], &hand);
+                /* deterministic policy, independent of hidden cards when blind */
+                int strength = (ok && g.looked[seat]) ? (int)hand.type * 10 + hand.high : 40;
+                if (strength < 15) {
+                    a.type = PB_ZJH_ACTION_FOLD;
+                } else if (g.active_count == 2 && strength >= 40) {
+                    a.type = PB_ZJH_ACTION_COMPARE;
+                    for (uint8_t s = 0; s < g.seats; s++) {
+                        if (s != seat && !g.folded[s]) {
+                            a.value = s;
+                            break;
+                        }
+                    }
+                } else {
+                    a.type = PB_ZJH_ACTION_CALL;
+                }
+            }
+            const char *why = NULL;
+            if (!pb_zjh_action(&g, seat, &a, &why)) {
+                printf("FAIL zjh self play rejected: %s\n", why ? why : "?");
+                g_fail++;
+                return;
+            }
+        }
+        CHECK(g.finished);
+        CHECK(g.winner < g.seats);
+        CHECK_EQ(g.active_count, 1);
+        int32_t sum = 0;
+        for (int s = 0; s < seats; s++) {
+            sum += g.score_delta[s];
+        }
+        CHECK_EQ(sum, 0);
+        CHECK_EQ(g.pot, g.total_bet[g.winner] + g.score_delta[g.winner]);
+    }
+
+    CASE("zjh adapter view hides the hand");
+    pb_game_t game;
+    pb_round_rules_t rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.game = PB_GAME_ZHAJINHUA;
+    rules.seats = 4;
+    rules.stake = 10;
+    CHECK(pb_game_start(&game, &rules, 777));
+    static char buf[4096];
+    pb_json_t j;
+    pb_cards_t hand = 99;
+    uint8_t s0 = pb_game_current_seat(&game);
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, s0, &j, &hand);
+    CHECK_EQ(hand, 0);
+    CHECK(strstr(buf, "\"phase\":\"betting\"") != NULL);
+    CHECK(strstr(buf, "handType") == NULL);
+    pb_tiles_t tiles;
+    pb_tiles_clear(&tiles);
+    CHECK(pb_game_action(&game, s0, "look", 0, &tiles, 0, &reason));
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, s0, &j, &hand);
+    CHECK_EQ(pb_cards_count(hand), PB_ZJH_HAND);
+    CHECK(strstr(buf, "handType") != NULL);
+    /* the adapter routes the betting verbs */
+    CHECK(pb_game_action(&game, s0, "call", 0, &tiles, 0, &reason));
+    CHECK_EQ(pb_game_score(&game, 0), 0); /* not over yet */
+    CHECK(!pb_game_action(&game, s0, "bid", 0, &tiles, 0, &reason));
+}
+
+/* ------------------------------------------------------------------------- */
+/* guandan                                                                   */
+
+static pb_tiles_t gd_set(const char *text)
+{
+    pb_tiles_t t;
+    if (!pb_tiles_parse(text, &t)) {
+        printf("FAIL bad tile list [%s] \"%s\"\n", g_case, text);
+        g_fail++;
+    }
+    return t;
+}
+
+static bool gd_parse_text(const char *text, uint8_t level, pb_gd_combo_t *out)
+{
+    pb_tiles_t t = gd_set(text);
+    return pb_gd_parse(&t, level, out);
+}
+
+static void test_guandan(void)
+{
+    CASE("gd level rank");
+    CHECK_EQ(pb_gd_level_rank(0), PB_RANK_2);
+    CHECK_EQ(pb_gd_level_rank(1), PB_RANK_3);
+    CHECK_EQ(pb_gd_level_rank(12), PB_RANK_A);
+    CHECK_EQ(pb_gd_level_rank(99), PB_RANK_A);
+
+    CASE("gd combo recognition");
+    pb_gd_combo_t c;
+    const uint8_t level = pb_gd_level_rank(0); /* 2 is the level card */
+    CHECK(gd_parse_text("0", level, &c));
+    CHECK_EQ(c.type, PB_GD_SINGLE);
+    CHECK_EQ(c.main, PB_RANK_3);
+    CHECK(gd_parse_text("0,1", level, &c));
+    CHECK_EQ(c.type, PB_GD_PAIR);
+    CHECK(gd_parse_text("0,1,2", level, &c));
+    CHECK_EQ(c.type, PB_GD_TRIPLE);
+    CHECK(gd_parse_text("0,1,2,4,5", level, &c));
+    CHECK_EQ(c.type, PB_GD_TRIPLE_PAIR);
+    CHECK_EQ(c.main, PB_RANK_3);
+    CHECK(gd_parse_text("0,5,10,15,16", level, &c));
+    CHECK_EQ(c.type, PB_GD_STRAIGHT);
+    CHECK_EQ(c.main, PB_RANK_7);
+    CHECK_EQ(c.chain, 5);
+    CHECK(gd_parse_text("0,4,8,12,16", level, &c));
+    CHECK_EQ(c.type, PB_GD_STRAIGHT_FLUSH); /* all spades */
+    CHECK(gd_parse_text("0,0,4,4,8,8", level, &c));
+    CHECK_EQ(c.type, PB_GD_PAIR_STRAIGHT);
+    CHECK_EQ(c.chain, 3);
+    CHECK(gd_parse_text("0,0,0,4,4,4", level, &c));
+    CHECK_EQ(c.type, PB_GD_STEEL_PLATE);
+    CHECK_EQ(c.chain, 2);
+    CHECK(gd_parse_text("24,25,26,27", level, &c));
+    CHECK_EQ(c.type, PB_GD_BOMB);
+    CHECK_EQ(c.count, 4);
+    CHECK(gd_parse_text("52,52,53,53", level, &c));
+    CHECK_EQ(c.type, PB_GD_JOKER_BOMB);
+
+    CASE("gd wheel and flush");
+    CHECK(gd_parse_text("44,49,2,7,11", level, &c));
+    CHECK_EQ(c.type, PB_GD_STRAIGHT);
+    CHECK_EQ(c.main, PB_RANK_5);
+    /* same suit 3..7 is a straight flush, not a plain straight */
+    CHECK(gd_parse_text("1,5,9,13,17", level, &c));
+    CHECK_EQ(c.type, PB_GD_STRAIGHT_FLUSH);
+
+    CASE("gd rejects malformed combos");
+    CHECK(!gd_parse_text("0,4", level, &c));       /* gap */
+    CHECK(!gd_parse_text("0,0,4", level, &c));      /* mixed */
+    CHECK(!gd_parse_text("0,4,8,12,16,20", level, &c)); /* 6 straight */
+    CHECK(!gd_parse_text("44,48,4,8,12", level, &c)); /* 2 in chain */
+    pb_tiles_t empty_tiles;
+    pb_tiles_clear(&empty_tiles);
+    CHECK(!pb_gd_parse(&empty_tiles, level, &c));
+
+    CASE("gd level card beats A");
+    pb_gd_combo_t ace, two, small, big;
+    CHECK(gd_parse_text("44", level, &ace));
+    CHECK(gd_parse_text("48", level, &two));
+    CHECK(gd_parse_text("52", level, &small));
+    CHECK(gd_parse_text("53", level, &big));
+    CHECK_EQ(ace.main, PB_RANK_A);
+    CHECK_EQ(two.main, 13);
+    CHECK_EQ(small.main, 14);
+    CHECK_EQ(big.main, 15);
+    CHECK(pb_gd_beats(&two, &ace));
+    CHECK(pb_gd_beats(&small, &two));
+    CHECK(pb_gd_beats(&big, &small));
+    CHECK(!pb_gd_beats(&ace, &two));
+
+    CASE("gd bomb order");
+    pb_gd_combo_t b4, b5, b6, sf, jb;
+    CHECK(gd_parse_text("24,25,26,27", level, &b4));
+    CHECK(gd_parse_text("28,29,30,31,28", level, &b5));
+    CHECK(gd_parse_text("36,37,38,39,36,37", level, &b6));
+    CHECK(gd_parse_text("1,5,9,13,17", level, &sf));
+    CHECK(gd_parse_text("52,52,53,53", level, &jb));
+    CHECK(pb_gd_beats(&b5, &b4));
+    CHECK(pb_gd_beats(&sf, &b5));
+    CHECK(pb_gd_beats(&b6, &sf));
+    CHECK(pb_gd_beats(&jb, &b6));
+    CHECK(!pb_gd_beats(&sf, &b6));
+    /* a bomb beats any non bomb */
+    pb_gd_combo_t pair_a;
+    CHECK(gd_parse_text("44,45", level, &pair_a));
+    CHECK(pb_gd_beats(&b4, &pair_a));
+    CHECK(!pb_gd_beats(&pair_a, &b4));
+
+    CASE("gd deal");
+    pb_gd_config_t cfg;
+    pb_gd_config_default(&cfg);
+    cfg.base_score = 10;
+    static pb_gd_t g;
+    pb_gd_start(&g, &cfg, 2024);
+    CHECK_EQ(g.phase, PB_GD_PHASE_PLAYING);
+    CHECK_EQ(g.seats, 4);
+    CHECK_EQ(g.current, 0);
+    int total = 0;
+    for (int s = 0; s < 4; s++) {
+        CHECK_EQ(pb_gd_cards_left(&g, s), PB_GD_HAND);
+        total += pb_gd_cards_left(&g, s);
+    }
+    CHECK_EQ(total, 108); /* two decks */
+    pb_gd_t g2;
+    pb_gd_start(&g2, &cfg, 2024);
+    for (int s = 0; s < 4; s++) {
+        CHECK(pb_tiles_equal(&g.hands[s], &g2.hands[s]));
+    }
+
+    CASE("gd rejects out of turn and bad plays");
+    const char *reason = NULL;
+    pb_tiles_t one = gd_set("0,1");
+    CHECK(!pb_gd_action(&g, 1, "play", &one, &reason));
+    CHECK(!pb_gd_action(&g, 0, "pass", NULL, &reason)); /* cannot pass when leading */
+    CHECK(!pb_gd_action(&g, 0, "play", NULL, &reason));
+    CHECK(!pb_gd_action(&g, 4, "play", &one, &reason));
+    /* tiles the seat does not hold are refused */
+    pb_tiles_t lacking;
+    for (uint8_t kind = 0; kind < PB_TILES_KINDS; kind++) {
+        if (g.hands[0].count[kind] == 0) {
+            pb_tiles_clear(&lacking);
+            pb_tiles_add(&lacking, kind, 1);
+            break;
+        }
+    }
+    CHECK(!pb_gd_action(&g, 0, "play", &lacking, &reason));
+
+    CASE("gd legal plays and bot");
+    pb_gd_combo_t plays[64];
+    int n = pb_gd_legal_plays(&g, 0, plays, 64);
+    CHECK(n > 0);
+    for (int i = 0; i < n; i++) {
+        CHECK(pb_tiles_has(&g.hands[0], &plays[i].tiles));
+        CHECK(plays[i].type != PB_GD_NONE);
+    }
+    pb_gd_combo_t chosen;
+    CHECK(pb_gd_bot_choose(&g, 0, &chosen));
+    CHECK(pb_tiles_has(&g.hands[0], &chosen.tiles));
+    CHECK(!pb_gd_bot_choose(&g, 1, &chosen)); /* not seat 1's turn */
+
+    CASE("gd full self play");
+    int wins = 0;
+    for (uint64_t seed = 1; seed <= 4; seed++) {
+        static pb_gd_t sim;
+        pb_gd_start(&sim, &cfg, seed);
+        int guard = 0;
+        while (!sim.finished && guard++ < PB_GD_MAX_TURNS) {
+            uint8_t seat = sim.current;
+            pb_gd_combo_t pick;
+            const char *why = NULL;
+            bool ok;
+            if (pb_gd_bot_choose(&sim, seat, &pick)) {
+                ok = pb_gd_action(&sim, seat, "play", &pick.tiles, &why);
+            } else {
+                ok = pb_gd_action(&sim, seat, "pass", NULL, &why);
+            }
+            if (!ok) {
+                printf("FAIL gd self play rejected at guard=%d: %s\n", guard,
+                       why ? why : "?");
+                g_fail++;
+                return;
+            }
+        }
+        CHECK(sim.finished);
+        if (!sim.finished) {
+            continue;
+        }
+        wins++;
+        CHECK(sim.finished_count >= 2);
+        /* 头游所在队 wins, and the reported winner belongs to that team */
+        uint8_t first = sim.finish_order[0];
+        CHECK_EQ(sim.winning_team, (uint8_t)(first & 1u));
+        CHECK_EQ(sim.winner, first);
+        CHECK(sim.promoted >= 1 && sim.promoted <= 3);
+        int32_t sum = 0;
+        for (int s = 0; s < 4; s++) {
+            sum += sim.score_delta[s];
+        }
+        CHECK_EQ(sum, 0);
+        for (int s = 0; s < 4; s++) {
+            if (((uint8_t)s & 1u) == sim.winning_team) {
+                CHECK(sim.score_delta[s] > 0);
+            } else {
+                CHECK(sim.score_delta[s] < 0);
+            }
+        }
+        CHECK_EQ(sim.score_delta[0], sim.score_delta[2]); /* team mates share */
+    }
+    CHECK_EQ(wins, 4);
+
+    CASE("gd promotion follows the places");
+    /* 1+2 promotes 3 levels, 1+3 promotes 2, 1+4 promotes 1. The round
+     * finishes only when the engine reaches one of those endings, so drive a
+     * fresh table until each shape shows up at least once. */
+    bool seen[4] = {false, false, false, false};
+    for (uint64_t seed = 10; seed < 60 && !(seen[1] && seen[2] && seen[3]); seed++) {
+        static pb_gd_t sim;
+        pb_gd_start(&sim, &cfg, seed);
+        int guard = 0;
+        while (!sim.finished && guard++ < PB_GD_MAX_TURNS) {
+            uint8_t seat = sim.current;
+            pb_gd_combo_t pick;
+            if (pb_gd_bot_choose(&sim, seat, &pick)) {
+                pb_gd_action(&sim, seat, "play", &pick.tiles, NULL);
+            } else {
+                pb_gd_action(&sim, seat, "pass", NULL, NULL);
+            }
+        }
+        if (!sim.finished) {
+            continue;
+        }
+        seen[sim.promoted] = true;
+        CHECK(sim.finished_count >= 2 && sim.finished_count <= 4);
+        /* level advanced by exactly the promoted amount */
+        CHECK_EQ(sim.level_no, (uint8_t)(sim.cfg.level_no + sim.promoted));
+    }
+    CHECK(seen[1] || seen[2] || seen[3]);
+
+    CASE("gd adapter view");
+    pb_game_t game;
+    pb_round_rules_t rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.game = PB_GAME_GUANDAN;
+    rules.seats = 4;
+    rules.stake = 10;
+    rules.gd_level_no = 3;
+    CHECK(pb_game_start(&game, &rules, 99));
+    CHECK_EQ(pb_game_default_seats(PB_GAME_GUANDAN), 4);
+    CHECK(pb_game_available(PB_GAME_GUANDAN));
+    static char buf[8192];
+    pb_json_t j;
+    pb_cards_t hand = 99;
+    uint8_t s0 = pb_game_current_seat(&game);
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, s0, &j, &hand);
+    CHECK_EQ(hand, 0); /* no bitmap: 108 tiles do not fit in 64 bits */
+    CHECK(strstr(buf, "\"game\":\"guandan\"") != NULL);
+    CHECK(strstr(buf, "\"level\":3") != NULL);
+    CHECK(strstr(buf, "\"phase\":\"playing\"") != NULL);
+    CHECK(strstr(buf, "\"matchOver\":false") != NULL);
+    CHECK(strstr(buf, "\"hand\":[") != NULL);
+    CHECK_EQ(pb_game_cards_left(&game, 0), PB_GD_HAND);
+    CHECK_EQ(pb_game_winner(&game), 0xFF);
+    CHECK(!pb_game_action(&game, (uint8_t)((s0 + 1) % 4), "play", 0, NULL, 0, &reason));
+    CHECK(!pb_game_action(&game, s0, "bid", 0, NULL, 0, &reason));
+    pb_hint_t hints[8];
+    int hn = pb_game_hint(&game, s0, hints, 8);
+    CHECK(hn > 0);
+    for (int i = 0; i < hn; i++) {
+        CHECK(hints[i].count > 0);
+        CHECK(hints[i].type != NULL);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* mahjong                                                                   */
+
+/* A table with seats in place and no hand dealt, for the pattern tests. */
+static pb_mj_t mj_table(void)
+{
+    pb_mj_t g;
+    memset(&g, 0, sizeof(g));
+    pb_mj_config_default(&g.cfg);
+    g.seats = PB_MJ_MAX_PLAYERS;
+    g.phase = PB_MJ_PHASE_PLAYING;
+    g.dealer = 0;
+    g.current = 0;
+    g.winner = 0xFF;
+    g.pending_seat = 0xFF;
+    for (uint8_t s = 0; s < PB_MJ_MAX_PLAYERS; s++) {
+        g.dingque[s] = 0xFF; /* no missing suit unless the case sets one */
+    }
+    return g;
+}
+
+static void mj_install(pb_mj_t *g, uint8_t seat, const char *text)
+{
+    pb_tiles_t t = gd_set(text);
+    g->hands[seat] = t;
+    g->hand_count[seat] = (uint8_t)pb_tiles_total(&t);
+}
+
+/* Hu `seat` as a self draw and return the recorded win type / fan. */
+static pb_mj_hu_type_t mj_zimo_win(pb_mj_t *g, uint8_t seat, uint8_t last)
+{
+    const char *reason = NULL;
+    g->drew = true;
+    g->last_draw = last;
+    g->pending = PB_MJ_PEND_NONE;
+    g->current = seat;
+    if (!pb_mj_action(g, seat, "hu", NULL, 0, &reason)) {
+        printf("FAIL %s:%d [%s] hu rejected: %s\n", __FILE__, __LINE__, g_case,
+               reason ? reason : "-");
+        g_fail++;
+        return PB_MJ_HU_NONE;
+    }
+    return g->win_count ? g->wins[0].type : PB_MJ_HU_NONE;
+}
+
+static void test_mahjong(void)
+{
+    CASE("mj hu types");
+    /* trip + three runs + pair, mixed suits */
+    pb_mj_t g = mj_table();
+    mj_install(&g, 0, "0,0,0,9,10,11,12,13,14,15,16,17,2,2");
+    CHECK(pb_mj_can_hu(&g, 0, 0xFF));
+    CHECK_EQ(mj_zimo_win(&g, 0, 2), PB_MJ_HU_PING);
+    CHECK_EQ(g.wins[0].fan, 2); /* 平胡 1 + 自摸 1 */
+    CHECK(g.wins[0].zimo);
+    CHECK_EQ(g.wins[0].kind, 2);
+    CHECK_EQ(g.wins[0].from, 0xFF);
+    CHECK(g.hu[0]);
+    CHECK_EQ(g.winner, 0);
+    CHECK_EQ(g.score_delta[0], 60); /* 3 live opponents x 2 fan x 10 */
+    CHECK_EQ(g.score_delta[1], -20);
+    CHECK_EQ(g.score_delta[2], -20);
+    CHECK_EQ(g.score_delta[3], -20);
+
+    CASE("mj seven pairs and dragon");
+    g = mj_table();
+    mj_install(&g, 0, "0,0,1,1,2,2,3,3,9,9,10,10,11,11");
+    CHECK_EQ(mj_zimo_win(&g, 0, 11), PB_MJ_HU_QIDUI);
+    CHECK_EQ(g.wins[0].fan, 5); /* 七对 4 + 自摸 1 */
+
+    g = mj_table();
+    mj_install(&g, 0, "0,0,0,0,1,1,2,2,3,3,9,9,10,10");
+    CHECK_EQ(mj_zimo_win(&g, 0, 10), PB_MJ_HU_LONGQIDUI);
+    CHECK_EQ(g.wins[0].fan, 9); /* 龙七对 8 + 自摸 1 */
+
+    CASE("mj single suit");
+    g = mj_table();
+    mj_install(&g, 0, "0,0,0,1,2,3,3,4,5,6,7,8,8,8");
+    CHECK_EQ(mj_zimo_win(&g, 0, 8), PB_MJ_HU_QINGYISE);
+    CHECK_EQ(g.wins[0].fan, 5); /* 清一色 1 + 3, 自摸 1 */
+
+    CASE("mj rejects incomplete hands");
+    g = mj_table();
+    mj_install(&g, 0, "0,0,1,2,3,4,5,6,7,8,9,10,11,12");
+    CHECK(!pb_mj_can_hu(&g, 0, 0xFF));
+    g.drew = true;
+    const char *reason = NULL;
+    CHECK(!pb_mj_action(&g, 0, "hu", NULL, 0, &reason));
+    CHECK_EQ(g.win_count, 0);
+
+    CASE("mj missing suit blocks the win");
+    g = mj_table();
+    mj_install(&g, 0, "0,0,0,9,10,11,12,13,14,15,16,17,2,2");
+    g.dingque[0] = 0; /* characters is the missing suit */
+    CHECK(!pb_mj_can_hu(&g, 0, 0xFF));
+    g.dingque[0] = 1; /* bamboo missing, hand still holds bamboo */
+    CHECK(!pb_mj_can_hu(&g, 0, 0xFF));
+
+    CASE("mj dingque flow");
+    pb_mj_config_t cfg;
+    pb_mj_config_default(&cfg);
+    pb_mj_start(&g, &cfg, 3);
+    CHECK_EQ(g.phase, PB_MJ_PHASE_DINGQUE);
+    CHECK_EQ(g.current, 0);
+    CHECK_EQ(pb_mj_wall_left(&g), PB_MJ_WALL - PB_MJ_HAND * 4 - 1);
+    CHECK_EQ(pb_mj_cards_left(&g, 0), PB_MJ_HAND + 1);
+    CHECK_EQ(pb_mj_cards_left(&g, 1), PB_MJ_HAND);
+    CHECK(!pb_mj_is_turn(&g, 1));
+    CHECK(pb_mj_is_turn(&g, 0));
+    /* not a suit */
+    CHECK(!pb_mj_action(&g, 0, "dingque", NULL, 3, &reason));
+    /* not the seat on turn */
+    CHECK(!pb_mj_action(&g, 1, "dingque", NULL, 0, &reason));
+    CHECK(pb_mj_action(&g, 0, "dingque", NULL, 2, &reason));
+    CHECK_EQ(g.current, 1);
+    CHECK(pb_mj_action(&g, 1, "dingque", NULL, 0, &reason));
+    CHECK_EQ(g.current, 2);
+    CHECK(pb_mj_action(&g, 2, "dingque", NULL, 0, &reason));
+    CHECK_EQ(g.phase, PB_MJ_PHASE_DINGQUE);
+    CHECK(pb_mj_action(&g, 3, "dingque", NULL, 2, &reason));
+    CHECK_EQ(g.phase, PB_MJ_PHASE_PLAYING);
+    CHECK_EQ(g.current, g.dealer);
+    CHECK_EQ(g.dingque[0], 2);
+    CHECK_EQ(g.dingque[1], 0);
+    CHECK_EQ(g.dingque[3], 2);
+    /* the suit can no longer be changed once play has started */
+    CHECK(!pb_mj_action(&g, 0, "dingque", NULL, 0, &reason));
+
+    CASE("mj dingque rejects a second pick");
+    g = mj_table();
+    g.phase = PB_MJ_PHASE_DINGQUE;
+    g.current = 0;
+    g.dingque[0] = 1;
+    CHECK(!pb_mj_action(&g, 0, "dingque", NULL, 2, &reason));
+    CHECK_EQ(g.dingque[0], 1);
+
+    CASE("mj discard rules");
+    g = mj_table();
+    mj_install(&g, 0, "0,0,0,9,10,11,12,13,14,15,16,17,2,2");
+    mj_install(&g, 1, "0,0,1,1,2,2,3,3,9,9,10,10,11,11");
+    g.drew = true;
+    pb_tiles_t two = gd_set("0,0");
+    CHECK(!pb_mj_action(&g, 0, "discard", &two, 0, &reason)); /* exactly one tile */
+    pb_tiles_t missing = gd_set("5");
+    CHECK(!pb_mj_action(&g, 0, "discard", &missing, 0, &reason)); /* not in hand */
+    CHECK(!pb_mj_action(&g, 1, "discard", &missing, 0, &reason)); /* not the turn */
+    pb_tiles_t one = gd_set("2");
+    CHECK(pb_mj_action(&g, 0, "discard", &one, 0, &reason));
+    CHECK_EQ(pb_mj_cards_left(&g, 0), 13);
+    CHECK_EQ(g.discard_count, 1);
+    CHECK_EQ(g.discards[0], 2);
+    CHECK_EQ(g.discard_from[0], 0);
+    CHECK(!pb_mj_is_turn(&g, 0));
+
+    CASE("mj peng hands the turn back");
+    g = mj_table();
+    mj_install(&g, 1, "4,5,5,6,7,7,7,7,12,13,14,15,16");
+    g.pending = PB_MJ_PEND_PENG;
+    g.pending_stage = 1;
+    g.pending_kind = 5;
+    g.pending_from = 0;
+    g.pending_seat = 1;
+    CHECK(!pb_mj_action(&g, 0, "peng", NULL, 5, &reason)); /* not being asked */
+    CHECK(pb_mj_action(&g, 1, "peng", NULL, 5, &reason));
+    CHECK_EQ(g.meld_count[1], 1);
+    CHECK_EQ(g.melds[1][0].kind, 5);
+    CHECK_EQ(g.melds[1][0].from, 0);
+    CHECK_EQ(pb_mj_cards_left(&g, 1), 11);
+    CHECK_EQ(g.current, 1);
+    CHECK(g.must_discard);
+    /* After a peng the seat may only discard: no hu, no gang. */
+    CHECK(!pb_mj_can_hu_now(&g, 1));
+    CHECK(!pb_mj_action(&g, 1, "hu", NULL, 0, &reason));
+    CHECK(!pb_mj_action(&g, 1, "gang", NULL, 7, &reason));
+    CHECK_EQ(g.meld_count[1], 1);
+    /* The robot must still find the discard instead of stalling. */
+    CHECK(pb_mj_bot_action(&g, 1, &reason));
+    CHECK_EQ(g.discard_count, 1);
+    CHECK_EQ(g.discard_from[0], 1);
+
+    CASE("mj concealed gang draws a replacement");
+    g = mj_table();
+    mj_install(&g, 0, "7,7,7,7,0,0,0,1,2,3,9,10,11,12");
+    g.drew = true;
+    uint8_t before = pb_mj_wall_left(&g);
+    CHECK(pb_mj_action(&g, 0, "gang", NULL, 7, &reason));
+    CHECK_EQ(g.meld_count[0], 1);
+    CHECK_EQ(g.melds[0][0].type, PB_MJ_MELD_GANG);
+    CHECK_EQ(g.melds[0][0].from, 0xFF);
+    CHECK_EQ(pb_mj_wall_left(&g), (uint8_t)(before - 1));
+    CHECK_EQ(pb_mj_cards_left(&g, 0), 11); /* 14 - 4 + 1 */
+    CHECK(g.gang_draw);
+
+    CASE("mj full self play");
+    int wins = 0;
+    for (uint64_t seed = 1; seed <= 40; seed++) {
+        static pb_mj_t sim;
+        pb_mj_start(&sim, &cfg, seed);
+        int guard = 0;
+        while (sim.phase != PB_MJ_PHASE_OVER && guard++ < 20000) {
+            uint8_t seat = sim.pending != PB_MJ_PEND_NONE ? sim.pending_seat : sim.current;
+            const char *why = NULL;
+            if (!pb_mj_bot_action(&sim, seat, &why)) {
+                printf("FAIL %s:%d [%s] bot stuck on seed %llu: %s\n", __FILE__, __LINE__,
+                       g_case, (unsigned long long)seed, why ? why : "-");
+                g_fail++;
+                break;
+            }
+        }
+        CHECK_EQ(sim.phase, PB_MJ_PHASE_OVER);
+        CHECK(sim.wall_pos <= PB_MJ_WALL);
+        CHECK(sim.discard_count <= PB_MJ_MAX_DISCARDS);
+        int32_t sum = 0;
+        for (uint8_t s = 0; s < sim.seats; s++) {
+            sum += sim.score_delta[s];
+            CHECK(sim.hand_count[s] <= 14);
+        }
+        CHECK_EQ(sum, 0);
+        wins += sim.win_count;
+    }
+    CHECK(wins > 0);
+
+    CASE("mj adapter view");
+    pb_game_t game;
+    pb_round_rules_t rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.game = PB_GAME_MAHJONG;
+    rules.seats = 4;
+    rules.stake = 10;
+    CHECK(pb_game_start(&game, &rules, 7));
+    CHECK_EQ(pb_game_default_seats(PB_GAME_MAHJONG), 4);
+    CHECK(pb_game_available(PB_GAME_MAHJONG));
+    static char buf[8192];
+    pb_json_t j;
+    pb_cards_t hand = 99;
+    uint8_t s0 = pb_game_current_seat(&game);
+    CHECK_EQ(s0, 0);
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, s0, &j, &hand);
+    CHECK_EQ(hand, 0); /* the tile set does not fit in 64 bits */
+    CHECK(strstr(buf, "\"game\":\"mahjong\"") != NULL);
+    CHECK(strstr(buf, "\"phase\":\"dingque\"") != NULL);
+    CHECK(strstr(buf, "\"wall\":55") != NULL);
+    CHECK(strstr(buf, "\"cardsLeft\":[14,13,13,13]") != NULL);
+    CHECK(strstr(buf, "\"hand\":[") != NULL);
+    CHECK(strstr(buf, "\"yourTurn\":true") != NULL);
+    CHECK_EQ(pb_game_cards_left(&game, 0), 14);
+    CHECK_EQ(pb_game_winner(&game), 0xFF);
+    CHECK(!pb_game_over(&game));
+    /* another seat cannot pick for the dealer, and unknown verbs fail */
+    CHECK(!pb_game_action(&game, 1, "dingque", 0, NULL, 0, &reason));
+    CHECK(!pb_game_action(&game, 0, "play", 0, NULL, 0, &reason));
+    CHECK(pb_game_action(&game, 0, "dingque", 0, NULL, 2, &reason));
+    CHECK_EQ(pb_game_current_seat(&game), 1);
+}
+
+/* ------------------------------------------------------------------------- */
 /* json & config                                                             */
 
 static void test_json(void)
@@ -604,7 +1374,10 @@ static void test_json(void)
     CHECK_EQ(back.max_rooms, cfg.max_rooms);
     CHECK_EQ(back.default_stake[2], cfg.default_stake[2]);
     CHECK(back.game_enabled[PB_GAME_DOUDIZHU]);
-    CHECK(!back.game_enabled[PB_GAME_MAHJONG]);
+    /* every implemented game is on by default */
+    CHECK(back.game_enabled[PB_GAME_MAHJONG]);
+    CHECK(back.game_enabled[PB_GAME_ZHAJINHUA]);
+    CHECK(back.game_enabled[PB_GAME_GUANDAN]);
 
     CASE("config parsing clamps");
     pb_config_t c2;
@@ -648,9 +1421,9 @@ static void test_json(void)
     CASE("game registry");
     CHECK(pb_game_available(PB_GAME_DOUDIZHU));
     CHECK(pb_game_available(PB_GAME_PAODEKUAI));
-    CHECK(!pb_game_available(PB_GAME_ZHAJINHUA));
-    CHECK(!pb_game_available(PB_GAME_GUANDAN));
-    CHECK(!pb_game_available(PB_GAME_MAHJONG));
+    CHECK(pb_game_available(PB_GAME_ZHAJINHUA));
+    CHECK(pb_game_available(PB_GAME_GUANDAN));
+    CHECK(pb_game_available(PB_GAME_MAHJONG));
     CHECK_EQ(pb_game_from_slug("doudizhu"), PB_GAME_DOUDIZHU);
     CHECK_EQ(pb_game_from_slug("nope"), PB_GAME_COUNT);
 }
@@ -960,6 +1733,37 @@ static void test_lobby_robot_disabled(void)
 
 /* ------------------------------------------------------------------------- */
 
+static void test_lobby_mahjong_switch(void)
+{
+    CASE("mahjong follows its config switch");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = false;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    uint8_t conn = pb_lobby_connect(&lobby, "mj", NULL);
+    CHECK(conn < PB_MAX_CONNS);
+    /* the switch is honoured: mahjong off rejects the room, on accepts it */
+    CHECK(cfg.game_enabled[PB_GAME_MAHJONG]);
+    cfg.game_enabled[PB_GAME_MAHJONG] = false;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    conn = pb_lobby_connect(&lobby, "mj", NULL);
+    CHECK_EQ(pb_lobby_create_room(&lobby, conn, PB_GAME_MAHJONG, 4, 10), 0xFF);
+    cfg.game_enabled[PB_GAME_MAHJONG] = true;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    conn = pb_lobby_connect(&lobby, "mj", NULL);
+    uint8_t room = pb_lobby_create_room(&lobby, conn, PB_GAME_MAHJONG, 4, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].game, PB_GAME_MAHJONG);
+    CHECK_EQ(lobby.rooms[room].seats, 4);
+}
+
+/* ------------------------------------------------------------------------- */
+
 int main(void)
 {
     /* Unbuffered output so a crash still shows which case was running. */
@@ -976,6 +1780,12 @@ int main(void)
     test_doudizhu_full_game();
     fprintf(stderr, "== test_paodekuai\n");
     test_paodekuai();
+    fprintf(stderr, "== test_zhajinhua\n");
+    test_zhajinhua();
+    fprintf(stderr, "== test_guandan\n");
+    test_guandan();
+    fprintf(stderr, "== test_mahjong\n");
+    test_mahjong();
     fprintf(stderr, "== test_json\n");
     test_json();
     fprintf(stderr, "== test_records\n");
@@ -984,6 +1794,8 @@ int main(void)
     test_lobby();
     fprintf(stderr, "== test_lobby_robot_disabled\n");
     test_lobby_robot_disabled();
+    fprintf(stderr, "== test_lobby_mahjong_switch\n");
+    test_lobby_mahjong_switch();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

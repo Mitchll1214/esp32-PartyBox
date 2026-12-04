@@ -10,9 +10,11 @@ bool pb_game_available(pb_game_id_t id)
     switch (id) {
     case PB_GAME_DOUDIZHU:
     case PB_GAME_PAODEKUAI:
+    case PB_GAME_ZHAJINHUA:
+    case PB_GAME_GUANDAN:
+    case PB_GAME_MAHJONG:
         return true;
     default:
-        /* Zhajinhua / Guandan / Mahjong are not implemented in this build. */
         return false;
     }
 }
@@ -104,6 +106,28 @@ bool pb_game_start(pb_game_t *g, const pb_round_rules_t *rules, uint64_t seed)
         pb_pdk_start(&g->u.pdk, &cfg, seed);
         return true;
     }
+    if (rules->game == PB_GAME_ZHAJINHUA) {
+        pb_zjh_config_t cfg;
+        pb_zjh_config_default(&cfg, seats);
+        cfg.ante = g->stake;
+        pb_zjh_start(&g->u.zjh, &cfg, seed);
+        return true;
+    }
+    if (rules->game == PB_GAME_MAHJONG) {
+        pb_mj_config_t cfg;
+        pb_mj_config_default(&cfg);
+        cfg.base_score = g->stake;
+        pb_mj_start(&g->u.mj, &cfg, seed);
+        return true;
+    }
+    if (rules->game == PB_GAME_GUANDAN) {
+        pb_gd_config_t cfg;
+        pb_gd_config_default(&cfg);
+        cfg.base_score = g->stake;
+        cfg.level_no = rules->gd_level_no > 12 ? 12 : rules->gd_level_no;
+        pb_gd_start(&g->u.gd, &cfg, seed);
+        return true;
+    }
     return false;
 }
 
@@ -120,12 +144,92 @@ static void build_bot_view(const pb_game_t *g, uint8_t seat, pb_bot_view_t *view
             view->teammate[s] = (g->u.ddz.landlord != seat) && (g->u.ddz.landlord != s) &&
                                 (g->u.ddz.landlord != 0xFF);
         }
-    } else {
+    } else if (g->kind == PB_GAME_PAODEKUAI) {
         view->hand_cards = (uint8_t)pb_cards_count(g->u.pdk.hands[seat]);
         for (uint8_t s = 0; s < g->seats; s++) {
             view->opponent_cards[s] = g->u.pdk.remaining[s];
         }
+    } else if (g->kind == PB_GAME_ZHAJINHUA) {
+        view->hand_cards = pb_zjh_cards_left(&g->u.zjh, seat);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            view->opponent_cards[s] = pb_zjh_cards_left(&g->u.zjh, s);
+        }
+    } else if (g->kind == PB_GAME_GUANDAN) {
+        view->hand_cards = pb_gd_cards_left(&g->u.gd, seat);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            view->opponent_cards[s] = pb_gd_cards_left(&g->u.gd, s);
+            /* Seats 0/2 and 1/3 play together. */
+            view->teammate[s] = ((s & 1u) == (seat & 1u)) && s != seat;
+        }
+    } else if (g->kind == PB_GAME_MAHJONG) {
+        view->hand_cards = pb_mj_cards_left(&g->u.mj, seat);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            view->opponent_cards[s] = pb_mj_cards_left(&g->u.mj, s);
+        }
     }
+}
+
+/* Zhajinhua robot. It only "sees" its own cards after it has paid to look, which
+ * keeps the robot bound by the same information rules as a human. Before that
+ * the decision comes from the table state alone (round, stake, seat), so it is
+ * fully deterministic. */
+static bool zjh_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
+{
+    pb_zjh_t *z = &g->u.zjh;
+    if (!pb_zjh_is_turn(z, seat)) {
+        if (reason) {
+            *reason = "not your turn";
+        }
+        return false;
+    }
+    pb_zjh_action_t a;
+    memset(&a, 0, sizeof(a));
+
+    /* Decide on looking first. Cheap blinds are worth seeing; deep into a hand
+     * the robot always looks before it commits more chips. */
+    const uint32_t ante = z->cfg.ante;
+    const bool late = (z->round >= 2) || (z->stake >= ante * 4u);
+    const bool unlucky = ((seat + z->round + (uint8_t)z->stake) % 3u) == 0;
+    if (!z->looked[seat] && (late || unlucky)) {
+        a.type = PB_ZJH_ACTION_LOOK;
+        return pb_zjh_action(z, seat, &a, reason);
+    }
+
+    pb_zjh_hand_t hand;
+    bool have = pb_zjh_eval(z->hands[seat], &hand);
+    /* Before looking, the robot plays the blinds as if they were average. */
+    int strength = have && z->looked[seat] ? (int)hand.type * 10 + (int)hand.high : 40;
+
+    uint32_t call = pb_zjh_call_cost(z, seat);
+    const bool expensive = call >= ante * 4u;
+
+    if (strength < 15) {
+        /* Weak: fold once the stakes are meaningful, otherwise see one more. */
+        a.type = expensive ? PB_ZJH_ACTION_FOLD : PB_ZJH_ACTION_CALL;
+        return pb_zjh_action(z, seat, &a, reason);
+    }
+    if (z->active_count == 2 && strength >= 40) {
+        /* Heads up with a strong hand: force the showdown. */
+        for (uint8_t s = 0; s < z->seats; s++) {
+            if (s != seat && !z->folded[s]) {
+                a.type = PB_ZJH_ACTION_COMPARE;
+                a.value = s;
+                return pb_zjh_action(z, seat, &a, reason);
+            }
+        }
+    }
+    if (strength >= 45 && (uint8_t)((seat + z->round) % 3u) != 0) {
+        uint8_t units = (uint8_t)(z->stake / ante + 1u);
+        if (units < z->cfg.max_raise_units && units > z->stake / ante) {
+            a.type = PB_ZJH_ACTION_RAISE;
+            a.value = units;
+            if (pb_zjh_action(z, seat, &a, reason)) {
+                return true;
+            }
+        }
+    }
+    a.type = PB_ZJH_ACTION_CALL;
+    return pb_zjh_action(z, seat, &a, reason);
 }
 
 bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
@@ -171,6 +275,36 @@ bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
         return pb_ddz_action(d, seat, &a, reason);
     }
 
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return zjh_bot_action(g, seat, reason);
+    }
+
+    if (g->kind == PB_GAME_MAHJONG) {
+        return pb_mj_bot_action(&g->u.mj, seat, reason);
+    }
+
+    if (g->kind == PB_GAME_GUANDAN) {
+        pb_gd_t *gd = &g->u.gd;
+        if (!pb_gd_is_turn(gd, seat)) {
+            if (reason) {
+                *reason = "not your turn";
+            }
+            return false;
+        }
+        pb_gd_combo_t chosen;
+        if (!pb_gd_bot_choose(gd, seat, &chosen)) {
+            /* Leading seat has no legal play left: nothing to do. */
+            if (gd->last_player == 0xFF || gd->last_player == seat) {
+                if (reason) {
+                    *reason = "no legal play";
+                }
+                return false;
+            }
+            return pb_gd_action(gd, seat, "pass", NULL, reason);
+        }
+        return pb_gd_action(gd, seat, "play", &chosen.tiles, reason);
+    }
+
     pb_pdk_t *p = &g->u.pdk;
     if (!pb_pdk_is_turn(p, seat)) {
         if (reason) {
@@ -197,7 +331,7 @@ bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
 }
 
 bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t cards,
-                    uint8_t value, const char **reason)
+                    const pb_tiles_t *tiles, uint8_t value, const char **reason)
 {
     if (reason) {
         *reason = NULL;
@@ -254,6 +388,46 @@ bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t car
         }
         return pb_pdk_action(&g->u.pdk, seat, &a, reason);
     }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        pb_zjh_action_t a;
+        memset(&a, 0, sizeof(a));
+        if (strcmp(type, "look") == 0) {
+            a.type = PB_ZJH_ACTION_LOOK;
+        } else if (strcmp(type, "call") == 0) {
+            a.type = PB_ZJH_ACTION_CALL;
+        } else if (strcmp(type, "raise") == 0) {
+            a.type = PB_ZJH_ACTION_RAISE;
+            a.value = value;
+        } else if (strcmp(type, "fold") == 0) {
+            a.type = PB_ZJH_ACTION_FOLD;
+        } else if (strcmp(type, "compare") == 0) {
+            a.type = PB_ZJH_ACTION_COMPARE;
+            a.value = value;
+        } else {
+            if (reason) {
+                *reason = "unknown action";
+            }
+            return false;
+        }
+        return pb_zjh_action(&g->u.zjh, seat, &a, reason);
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        if (strcmp(type, "play") == 0) {
+            return pb_gd_action(&g->u.gd, seat, "play", tiles, reason);
+        }
+        if (strcmp(type, "pass") == 0) {
+            return pb_gd_action(&g->u.gd, seat, "pass", NULL, reason);
+        }
+        if (reason) {
+            *reason = "unknown action";
+        }
+        return false;
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        /* Mahjong speaks its own verbs; the card / tile arguments are passed
+         * through so "discard" can carry the chosen tile. */
+        return pb_mj_action(&g->u.mj, seat, type, tiles, value, reason);
+    }
     if (reason) {
         *reason = "game not implemented";
     }
@@ -271,6 +445,15 @@ bool pb_game_is_turn(const pb_game_t *g, uint8_t seat)
     if (g->kind == PB_GAME_PAODEKUAI) {
         return pb_pdk_is_turn(&g->u.pdk, seat);
     }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return pb_zjh_is_turn(&g->u.zjh, seat);
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return pb_gd_is_turn(&g->u.gd, seat);
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        return pb_mj_is_turn(&g->u.mj, seat);
+    }
     return false;
 }
 
@@ -284,6 +467,19 @@ uint8_t pb_game_current_seat(const pb_game_t *g)
     }
     if (g->kind == PB_GAME_PAODEKUAI) {
         return g->u.pdk.current;
+    }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return g->u.zjh.finished ? 0xFF : g->u.zjh.current;
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return g->u.gd.finished ? 0xFF : g->u.gd.current;
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        const pb_mj_t *m = &g->u.mj;
+        if (m->finished) {
+            return 0xFF;
+        }
+        return m->pending != PB_MJ_PEND_NONE ? m->pending_seat : m->current;
     }
     return 0xFF;
 }
@@ -299,6 +495,15 @@ bool pb_game_over(const pb_game_t *g)
     if (g->kind == PB_GAME_PAODEKUAI) {
         return g->u.pdk.finished;
     }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return g->u.zjh.finished;
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return g->u.gd.finished;
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        return g->u.mj.finished;
+    }
     return false;
 }
 
@@ -312,6 +517,15 @@ int32_t pb_game_score(const pb_game_t *g, uint8_t seat)
     }
     if (g->kind == PB_GAME_PAODEKUAI) {
         return g->u.pdk.score_delta[seat];
+    }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return g->u.zjh.score_delta[seat];
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return g->u.gd.score_delta[seat];
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        return g->u.mj.score_delta[seat];
     }
     return 0;
 }
@@ -327,6 +541,15 @@ uint8_t pb_game_winner(const pb_game_t *g)
     if (g->kind == PB_GAME_PAODEKUAI) {
         return g->u.pdk.winner;
     }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return g->u.zjh.winner;
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return g->u.gd.winner;
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        return g->u.mj.winner;
+    }
     return 0xFF;
 }
 
@@ -341,19 +564,55 @@ uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat)
     if (g->kind == PB_GAME_PAODEKUAI) {
         return g->u.pdk.remaining[seat];
     }
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        return pb_zjh_cards_left(&g->u.zjh, seat);
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        return pb_gd_cards_left(&g->u.gd, seat);
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        return pb_mj_cards_left(&g->u.mj, seat);
+    }
     return 0;
 }
 
-int pb_game_hint(const pb_game_t *g, uint8_t seat, pb_combo_t *out, int max)
+int pb_game_hint(const pb_game_t *g, uint8_t seat, pb_hint_t *out, int max)
 {
-    if (!g || !g->started || g->over) {
+    if (!g || !out || max <= 0 || !g->started || g->over) {
         return 0;
     }
     if (g->kind == PB_GAME_DOUDIZHU) {
-        return pb_ddz_legal_plays(&g->u.ddz, seat, out, max);
+        pb_combo_t plays[24];
+        int cap = max < (int)(sizeof(plays) / sizeof(plays[0])) ? max
+                                                               : (int)(sizeof(plays) / sizeof(plays[0]));
+        int n = pb_ddz_legal_plays(&g->u.ddz, seat, plays, cap);
+        for (int i = 0; i < n; i++) {
+            out[i].type = pb_combo_type_name(plays[i].type);
+            out[i].count = (uint8_t)pb_cards_to_array(plays[i].cards, out[i].ids, PB_HINT_TILES);
+        }
+        return n;
     }
     if (g->kind == PB_GAME_PAODEKUAI) {
-        return pb_pdk_legal_plays(&g->u.pdk, seat, out, max);
+        pb_combo_t plays[24];
+        int cap = max < (int)(sizeof(plays) / sizeof(plays[0])) ? max
+                                                               : (int)(sizeof(plays) / sizeof(plays[0]));
+        int n = pb_pdk_legal_plays(&g->u.pdk, seat, plays, cap);
+        for (int i = 0; i < n; i++) {
+            out[i].type = pb_combo_type_name(plays[i].type);
+            out[i].count = (uint8_t)pb_cards_to_array(plays[i].cards, out[i].ids, PB_HINT_TILES);
+        }
+        return n;
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        pb_gd_combo_t plays[16];
+        int cap = max < (int)(sizeof(plays) / sizeof(plays[0])) ? max
+                                                               : (int)(sizeof(plays) / sizeof(plays[0]));
+        int n = pb_gd_legal_plays(&g->u.gd, seat, plays, cap);
+        for (int i = 0; i < n; i++) {
+            out[i].type = pb_gd_combo_name(plays[i].type);
+            out[i].count = (uint8_t)pb_tiles_expand(&plays[i].tiles, out[i].ids, PB_HINT_TILES);
+        }
+        return n;
     }
     return 0;
 }
@@ -362,6 +621,20 @@ static void emit_cards(pb_json_t *out, const char *key, pb_cards_t cards)
 {
     uint8_t ids[PB_CARD_COUNT];
     int n = pb_cards_to_array(cards, ids, PB_CARD_COUNT);
+    pb_json_key(out, key);
+    pb_json_arr_open(out);
+    for (int i = 0; i < n; i++) {
+        pb_json_int(out, ids[i]);
+    }
+    pb_json_arr_close(out);
+}
+
+/* Guandan hands do not fit in a bitmap: expand the tile set, repeated ids
+ * included. */
+static void emit_tiles(pb_json_t *out, const char *key, const pb_tiles_t *tiles)
+{
+    uint8_t ids[PB_GD_HAND];
+    int n = pb_tiles_expand(tiles, ids, PB_GD_HAND);
     pb_json_key(out, key);
     pb_json_arr_open(out);
     for (int i = 0; i < n; i++) {
@@ -441,6 +714,252 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
             }
             emit_cards(out, "hand", p->hands[seat]);
         }
+    } else if (g->kind == PB_GAME_ZHAJINHUA) {
+        const pb_zjh_t *z = &g->u.zjh;
+        pb_json_key(out, "phase");
+        pb_json_str(out, z->finished ? "over" : "betting");
+        pb_json_key(out, "pot");
+        pb_json_int(out, z->pot);
+        pb_json_key(out, "blind");
+        pb_json_int(out, z->stake);
+        pb_json_key(out, "ante");
+        pb_json_int(out, z->cfg.ante);
+        /* Upper bound for the raise selector: stake may reach ante * maxRaise. */
+        pb_json_key(out, "maxRaise");
+        pb_json_int(out, z->cfg.max_raise_units);
+        pb_json_key(out, "cardsLeft");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, pb_zjh_cards_left(z, s));
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "folded");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, z->folded[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "looked");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, z->looked[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "bets");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, z->total_bet[s]);
+        }
+        pb_json_arr_close(out);
+        if (seat < g->seats) {
+            /* The cards stay face down until the seat paid to look. */
+            pb_json_key(out, "lookedAtHand");
+            pb_json_bool(out, z->looked[seat]);
+            pb_json_key(out, "callCost");
+            pb_json_int(out, pb_zjh_call_cost(z, seat));
+            if (z->looked[seat]) {
+                if (hand) {
+                    *hand = z->hands[seat];
+                }
+                emit_cards(out, "hand", z->hands[seat]);
+                pb_zjh_hand_t eval;
+                pb_json_key(out, "handType");
+                if (pb_zjh_eval(z->hands[seat], &eval)) {
+                    pb_json_str(out, pb_zjh_hand_type_name(eval.type));
+                } else {
+                    pb_json_null(out);
+                }
+            }
+        }
+        pb_json_key(out, "lastCompare");
+        if (z->last_compare_winner == 0xFF) {
+            pb_json_null(out);
+        } else {
+            pb_json_obj_open(out);
+            pb_json_key(out, "winner");
+            pb_json_int(out, z->last_compare_winner);
+            pb_json_key(out, "loser");
+            pb_json_int(out, z->last_compare_loser);
+            pb_json_obj_close(out);
+        }
+    } else if (g->kind == PB_GAME_GUANDAN) {
+        const pb_gd_t *gd = &g->u.gd;
+        pb_json_key(out, "phase");
+        pb_json_str(out, gd->finished ? "over" : "playing");
+        pb_json_key(out, "level");
+        pb_json_int(out, gd->level_no);
+        pb_json_key(out, "levelRank");
+        pb_json_int(out, gd->level_rank);
+        pb_json_key(out, "cardsLeft");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, pb_gd_cards_left(gd, s));
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "finishOrder");
+        pb_json_arr_open(out);
+        for (uint8_t i = 0; i < gd->finished_count; i++) {
+            pb_json_int(out, gd->finish_order[i]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "promoted");
+        pb_json_int(out, gd->promoted);
+        pb_json_key(out, "matchOver");
+        pb_json_bool(out, gd->match_over);
+        if (seat < g->seats) {
+            emit_tiles(out, "hand", &gd->hands[seat]);
+        }
+        pb_json_key(out, "lastPlayer");
+        if (gd->last_player == 0xFF) {
+            pb_json_null(out);
+        } else {
+            pb_json_int(out, gd->last_player);
+        }
+        pb_json_key(out, "table");
+        if (gd->last_combo.type == PB_GD_NONE) {
+            pb_json_null(out);
+        } else {
+            pb_json_obj_open(out);
+            pb_json_key(out, "type");
+            pb_json_str(out, pb_gd_combo_name(gd->last_combo.type));
+            pb_json_key(out, "main");
+            pb_json_int(out, gd->last_combo.main);
+            emit_tiles(out, "cards", &gd->last_combo.tiles);
+            pb_json_obj_close(out);
+        }
+        pb_json_key(out, "yourTurn");
+        pb_json_bool(out, pb_game_is_turn(g, seat));
+        pb_json_key(out, "currentSeat");
+        pb_json_int(out, pb_game_current_seat(g));
+        pb_json_key(out, "over");
+        pb_json_bool(out, pb_game_over(g));
+        pb_json_obj_close(out);
+        return;
+    } else if (g->kind == PB_GAME_MAHJONG) {
+        const pb_mj_t *m = &g->u.mj;
+        pb_json_key(out, "phase");
+        pb_json_str(out, m->phase == PB_MJ_PHASE_DINGQUE ? "dingque"
+                        : m->phase == PB_MJ_PHASE_PLAYING ? "playing"
+                                                          : "over");
+        pb_json_key(out, "dealer");
+        pb_json_int(out, m->dealer);
+        pb_json_key(out, "wall");
+        pb_json_int(out, pb_mj_wall_left(m));
+        pb_json_key(out, "dingque");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (m->dingque[s] == 0xFF) {
+                pb_json_null(out);
+            } else {
+                pb_json_int(out, m->dingque[s]);
+            }
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "cardsLeft");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, pb_mj_cards_left(m, s));
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "meldCount");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, m->meld_count[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "melds");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_arr_open(out);
+            for (uint8_t i = 0; i < m->meld_count[s]; i++) {
+                pb_json_obj_open(out);
+                pb_json_key(out, "type");
+                pb_json_str(out, pb_mj_meld_name(m->melds[s][i].type));
+                pb_json_key(out, "tile");
+                pb_json_int(out, m->melds[s][i].kind);
+                pb_json_key(out, "from");
+                pb_json_int(out, m->melds[s][i].from);
+                pb_json_obj_close(out);
+            }
+            pb_json_arr_close(out);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "hu");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, m->hu[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "winners");
+        pb_json_arr_open(out);
+        for (uint8_t i = 0; i < m->win_count; i++) {
+            pb_json_obj_open(out);
+            pb_json_key(out, "seat");
+            pb_json_int(out, m->wins[i].seat);
+            pb_json_key(out, "type");
+            pb_json_str(out, pb_mj_hu_name(m->wins[i].type));
+            pb_json_key(out, "fan");
+            pb_json_int(out, m->wins[i].fan);
+            pb_json_key(out, "tile");
+            pb_json_int(out, m->wins[i].kind);
+            pb_json_key(out, "zimo");
+            pb_json_bool(out, m->wins[i].zimo);
+            pb_json_obj_close(out);
+        }
+        pb_json_arr_close(out);
+        /* The discard pile is public: tile kind plus the seat that threw it. */
+        pb_json_key(out, "discards");
+        pb_json_arr_open(out);
+        for (uint8_t i = 0; i < m->discard_count; i++) {
+            pb_json_obj_open(out);
+            pb_json_key(out, "tile");
+            pb_json_int(out, m->discards[i]);
+            pb_json_key(out, "from");
+            pb_json_int(out, m->discard_from[i]);
+            pb_json_obj_close(out);
+        }
+        pb_json_arr_close(out);
+        if (seat < g->seats) {
+            emit_tiles(out, "hand", &m->hands[seat]);
+        }
+        pb_json_key(out, "pending");
+        if (m->pending == PB_MJ_PEND_NONE) {
+            pb_json_null(out);
+        } else {
+            pb_json_obj_open(out);
+            pb_json_key(out, "type");
+            pb_json_str(out, m->pending == PB_MJ_PEND_HU ? "hu"
+                          : m->pending == PB_MJ_PEND_PENG ? "peng"
+                          : m->pending == PB_MJ_PEND_GANG ? "gang"
+                                                          : "none");
+            pb_json_key(out, "tile");
+            pb_json_int(out, m->pending_kind);
+            pb_json_key(out, "from");
+            pb_json_int(out, m->pending_from);
+            pb_json_key(out, "seat");
+            pb_json_int(out, m->pending_seat);
+            pb_json_obj_close(out);
+        }
+        pb_json_key(out, "yourTurn");
+        pb_json_bool(out, pb_game_is_turn(g, seat));
+        pb_json_key(out, "currentSeat");
+        pb_json_int(out, pb_game_current_seat(g));
+        pb_json_key(out, "over");
+        pb_json_bool(out, pb_game_over(g));
+        pb_json_obj_close(out);
+        return;
+    }
+
+    /* Table state is public for the shedding games; Zhajinhua keeps its bets. */
+    if (g->kind == PB_GAME_ZHAJINHUA) {
+        pb_json_key(out, "yourTurn");
+        pb_json_bool(out, pb_game_is_turn(g, seat));
+        pb_json_key(out, "currentSeat");
+        pb_json_int(out, pb_game_current_seat(g));
+        pb_json_key(out, "over");
+        pb_json_bool(out, pb_game_over(g));
+        pb_json_obj_close(out);
+        return;
     }
 
     /* Table state is public. */
