@@ -30,7 +30,7 @@ fi
 
 echo "== host test build ($CC)"
 # shellcheck disable=SC2086
-$CC -std=c11 -g -O1 -Wall -Wextra -Wno-unused-parameter \
+$CC -std=c11 -g -O1 -Wall -Wextra -Werror=format -Wno-unused-parameter \
   -I"$ROOT/components/partybox_core/include" \
   "$ROOT"/tests/host/*.c \
   "$ROOT"/components/partybox_core/src/*.c \

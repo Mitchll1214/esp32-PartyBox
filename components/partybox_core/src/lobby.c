@@ -1,5 +1,6 @@
 #include "pb/lobby.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -177,7 +178,9 @@ uint8_t pb_lobby_connect(pb_lobby_t *l, const char *name, const char *preferred_
     c->seat = 0xFF;
     c->last_seen_room = 0xFF;
     l->next_token += 0x9E3779B9u;
-    snprintf(c->token, sizeof(c->token), "pb%08x%04x", l->next_token, (unsigned)slot);
+    /* PRIx32 rather than %x: on newlib uint32_t is unsigned long, on glibc it
+     * is unsigned int, and a bare %x trips -Wformat on the former only. */
+    snprintf(c->token, sizeof(c->token), "pb%08" PRIx32 "%04x", l->next_token, (unsigned)slot);
     if (name && name[0]) {
         copy_name(c->name, sizeof(c->name), name);
     } else {
