@@ -57,6 +57,11 @@ function main() {
     let gzip = 0;
     if (raw.length >= GZIP_MIN_INPUT) {
       const gz = zlib.gzipSync(raw, { level: 9 });
+      // Byte 9 of the gzip header is the OS code zlib fills in from the build
+      // host (0x03 on Linux, 0x0a on Windows). Left alone, web_assets.c would
+      // differ between a developer machine and CI even with identical inputs.
+      // Pin it to 0xff ("unknown") so the committed file is reproducible.
+      gz[9] = 0xff;
       if (gz.length < raw.length) {
         data = gz;
         gzip = 1;
