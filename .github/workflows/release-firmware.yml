@@ -34,6 +34,13 @@ env:
   # factory 分区 2 MB；应用镜像超过它就无法烧录。
   APP_SIZE_LIMIT: '2097152'
 
+# 带 container 的 job（espressif/idf）里 Actions 默认用 sh，而 dash 既没有
+# `set -o pipefail`，也不支持 [[ =~ ]]、${var//} 和数组。下面各步骤都按 bash
+# 编写，统一声明一次，避免每个 step 重复写。
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     name: 前置检查
