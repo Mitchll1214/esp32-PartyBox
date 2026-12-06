@@ -1,0 +1,249 @@
+name: Release firmware
+
+# 手动触发：填写版本号 → 构建 ESP32-S3 固件 → 打 tag → 创建 GitHub Release。
+# 固件内嵌版本（esp_app_desc.version）与工作流创建的 tag 保持一致，
+# 便于在串口日志和管理后台里直接对照发布的版本。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，例如 1.2.0（自动加 v 前缀；也接受 v1.2.0 / 1.2.0-rc1）'
+        required: true
+        type: string
+      prerelease:
+        description: '标记为预发布（Pre-release）'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: '保存为草稿，暂不公开'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+# 同一时间只跑一个发布，避免两个任务抢同一个 tag。
+concurrency:
+  group: release-firmware
+  cancel-in-progress: false
+
+env:
+  # factory 分区 2 MB；应用镜像超过它就无法烧录。
+  APP_SIZE_LIMIT: '2097152'
+
+jobs:
+  check:
+    name: 前置检查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 只允许从默认分支发布
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            echo "::error title=分支不对::发布必须从默认分支 ${DEFAULT_BRANCH} 触发，当前是 ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: 主机单元测试
+        run: sh tools/host_test.sh
+
+      - name: 前端资源与源码同步
+        run: |
+          set -euo pipefail
+          node tools/build_web_assets.js
+          if ! git diff --quiet -- main/web_assets.c; then
+            echo "::error title=web_assets.c 未同步::main/web 改过但没有重新生成内嵌资源。本地执行 node tools/build_web_assets.js 并提交结果后重试。"
+            git --no-pager diff --stat -- main/web_assets.c
+            exit 1
+          fi
+
+  build:
+    name: 构建固件
+    needs: check
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.2.1
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 容器内以 root 运行，工作区属主可能是 runner 用户，git 会拒绝操作。
+      - name: 信任工作区
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: 校验版本号
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          raw="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          version="${raw#v}"
+          # 只接受 1.2.3 / 1.2.3-rc1 / 1.2.3-alpha-9：不放开 +build 元数据，
+          # 因为之后要用 grep -E 匹配版本字符串，'+' 会变成量词。
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error title=版本号不合法::收到 '${raw}'，应为 1.2.3 或 1.2.3-rc1 形式"
+            exit 1
+          fi
+          tag="v${version}"
+          # esp_app_desc_t.version 是 char[32]，多一个字节就截断，固件内嵌版本会变得对不上。
+          if [ "${#tag}" -gt 31 ]; then
+            echo "::error title=版本号过长::'${tag}' 有 ${#tag} 字节，固件版本字段上限 31 字节"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "TAG=${tag}" >> "$GITHUB_ENV"
+
+      # 允许「构建成功但发布失败」后原样重跑；指向别的提交则拒绝，避免覆盖已有版本。
+      - name: 检查标签冲突
+        run: |
+          set -euo pipefail
+          tag_sha="$(git ls-remote --tags --refs origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ -z "$tag_sha" ]; then
+            echo "标签 $TAG 尚未占用"
+            exit 0
+          fi
+          peeled="$(git ls-remote origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          [ -n "$peeled" ] || peeled="$tag_sha"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$peeled" = "$head_sha" ]; then
+            echo "标签 $TAG 已存在并指向当前提交，按重跑继续"
+          else
+            echo "::error title=标签冲突::$TAG 已指向 ${peeled}，当前提交是 ${head_sha}。请换版本号，或删除远端标签后重跑。"
+            exit 1
+          fi
+
+      - name: 构建
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -DPROJECT_VER="$TAG" set-target esp32s3
+          idf.py -DPROJECT_VER="$TAG" build
+
+      - name: 校验内嵌版本
+        run: |
+          set -euo pipefail
+          escaped="${TAG//./\\.}"
+          if ! grep -Eq "\"project_version\"[[:space:]]*:[[:space:]]*\"${escaped}\"" build/project_description.json; then
+            echo "::error title=固件版本未生效::project_description.json 里没有 $TAG"
+            grep -n 'project_version' build/project_description.json || true
+            exit 1
+          fi
+          echo "project_version = $TAG"
+
+      - name: 打包镜像
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          app=build/partybox.bin
+          size="$(stat -c%s "$app")"
+          echo "应用镜像 ${size} 字节（上限 ${APP_SIZE_LIMIT}）"
+          if [ "$size" -gt "$APP_SIZE_LIMIT" ]; then
+            echo "::error title=固件超出 factory 分区::${size} > ${APP_SIZE_LIMIT} 字节"
+            exit 1
+          fi
+          if command -v esptool.py >/dev/null 2>&1; then
+            ESPTOOL=esptool.py
+          elif command -v esptool >/dev/null 2>&1; then
+            ESPTOOL=esptool
+          else
+            echo "::error title=缺少 esptool::容器里找不到 esptool.py 或 esptool"
+            exit 1
+          fi
+          mkdir -p out
+          cp "$app" "out/partybox-${TAG}.bin"
+          "$ESPTOOL" --chip esp32s3 merge_bin \
+            -o "out/partybox-${TAG}-full.bin" \
+            --flash_mode dio --flash_size 16MB --flash_freq 80m \
+            0x0 build/bootloader/bootloader.bin \
+            0x8000 build/partition_table/partition-table.bin \
+            0x10000 "$app"
+          ( cd out && sha256sum ./*.bin > SHA256SUMS.txt )
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      PRERELEASE: ${{ inputs.prerelease }}
+      DRAFT: ${{ inputs.draft }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: out
+
+      - name: 打标签并推送
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "本地已有标签 $TAG"
+          else
+            git tag -a "$TAG" -m "PartyBox firmware $TAG"
+          fi
+          if [ -n "$(git ls-remote --tags --refs origin "refs/tags/$TAG" || true)" ]; then
+            echo "远端已有标签 $TAG，跳过推送"
+          else
+            git push origin "$TAG"
+          fi
+
+      # 模板放在 .github/release-notes-template.md，避免在 run: 块里写长文本。
+      - name: 生成发布说明
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sed -e "s|__TAG__|${TAG}|g" -e "s|__REPO__|${REPO}|g" \
+            .github/release-notes-template.md > release-notes.md
+          prev="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$prev" ]; then
+            printf '\n从 `%s` 起：\n\n' "$prev" >> release-notes.md
+            git log --pretty='- %s (`%h`)' "${prev}..HEAD" >> release-notes.md
+          else
+            printf '\n最近提交：\n\n' >> release-notes.md
+            git log --pretty='- %s (`%h`)' -n 50 HEAD >> release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: 创建或更新 Release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖资产与说明"
+            gh release upload "$TAG" out/*.bin out/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            args=()
+            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+            if [ "$DRAFT" = "true" ]; then args+=(--draft); fi
+            gh release create "$TAG" \
+              --title "PartyBox $TAG" \
+              --notes-file release-notes.md \
+              "${args[@]}" \
+              out/*.bin out/SHA256SUMS.txt
+          fi

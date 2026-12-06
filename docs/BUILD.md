@@ -708,6 +708,58 @@ curl -X POST http://192.168.1.42/api/ota \
 
 > 所以：**每次 OTA 前先确认新固件在本地能正常启动**，或者手边留着 USB 线。
 
+### 10.4 用 GitHub Actions 自动构建并发布
+
+不想在本机装 ESP-IDF，或者想把「同一份固件」发给别人，可以交给仓库里的
+[`.github/workflows/release-firmware.yml`](../.github/workflows/release-firmware.yml)。
+它**只手动触发**，不会在每次 push 时自动跑。
+
+**怎么触发**
+
+1. 打开仓库的 **Actions** 页 → 左侧选 **Release firmware**；
+2. 右上角 **Run workflow**，分支选默认分支（`main`）；
+3. 填版本号，例如 `1.2.0`（可以带 `v` 前缀，也可以写 `1.2.0-rc1`）；
+4. 按需勾选 *Pre-release* / *Draft*；
+5. 点绿色的 **Run workflow**。
+
+大约 10–15 分钟（首次拉取 ESP-IDF 镜像较慢）。
+
+**它会依次做什么**
+
+| 阶段 | 内容 |
+|------|------|
+| 前置检查 | 跑 `tools/host_test.sh`；重新生成前端资源并确认 `main/web_assets.c` 与 `main/web/` 一致 |
+| 构建 | `idf.py -DPROJECT_VER=v<版本> set-target esp32s3` + `build`，镜像超过 2 MB 直接失败 |
+| 打包 | 生成 `partybox-<版本>.bin`、`partybox-<版本>-full.bin`、`SHA256SUMS.txt` |
+| 发布 | 打 tag → 推送 → 创建 GitHub Release 并附上三个文件 |
+
+**版本号规则**
+
+- 只接受 `1.2.3` 或 `1.2.3-rc1` 这类形式；`+build` 元数据不支持；
+- 自动加 `v` 前缀，tag 和 Release 名都是 `v1.2.3`；
+- 长度上限 31 字节 —— 固件里记录版本号的字段（`esp_app_desc_t.version`）只有 32 字节，
+  超了会被截断，日志里的版本号就和 Release 对不上；
+- **固件内嵌版本与 tag 一致**，所以串口日志里的
+  `firmware v1.2.3 on partition factory` 能直接和 Release 对应。
+
+**几个需要注意的行为**
+
+- **只能从默认分支触发**。在别的分支点 Run workflow 会直接失败，避免把未合并的代码发成正式版本。
+- **tag 冲突会拒绝**。如果 `v1.2.3` 已存在且指向别的提交，任务失败并提示；指向当前提交则允许重跑。
+- **重跑是安全的**。构建成功但发布失败时，原样再跑一次即可，已存在的 Release 会被覆盖资产而不是报错。
+- 产物里 `partybox-<版本>.bin` 用于 **OTA**，`-full.bin` 用于 **USB 首次烧录 / 救砖**。
+  两者的用途见 [6.5](#65-不用-idfpy直接用-esptool-烧) 和 [10.1](#101-网页上传推荐)。
+
+**在本地复现同样的固件**
+
+```bash
+idf.py -DPROJECT_VER=v1.2.3 set-target esp32s3
+idf.py -DPROJECT_VER=v1.2.3 build
+```
+
+不传 `-DPROJECT_VER` 时，版本号来自 `git describe`，所以在没有 tag 的仓库里
+日志会显示 commit 号而不是 `v1.2.3`。
+
 ---
 
 ## 11. 常见问题速查
