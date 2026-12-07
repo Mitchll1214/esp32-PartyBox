@@ -26,7 +26,10 @@ idf_component_register(
         spiffs
         app_update
         json
-    PRIV_REQUIRES mbedtls
+    PRIV_REQUIRES
+        mbedtls
+        esp_timer
+        spi_flash
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Wno-unused-parameter)
