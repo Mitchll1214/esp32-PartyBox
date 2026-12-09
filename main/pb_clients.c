@@ -240,6 +240,9 @@ typedef struct {
     uint8_t mac[PB_CLIENT_MAC_LEN];
     int8_t rssi;
     uint16_t aid;
+    /* Association clock, carried over from the Wi-Fi event log. 0 means the
+     * driver has no record of when the station joined. */
+    uint32_t assoc_ms;
     char ip[PB_CLIENT_IP_MAX];
 } ap_snap_t;
 
@@ -258,6 +261,7 @@ static int snap_stations(ap_snap_t *out, int cap)
         memcpy(out[i].mac, sta[i].mac, PB_CLIENT_MAC_LEN);
         out[i].rssi = sta[i].rssi;
         out[i].aid = sta[i].aid;
+        out[i].assoc_ms = sta[i].assoc_ms;
         out[i].ip[0] = '\0';
         if (ap) {
             esp_netif_pair_mac_ip_t pair;
