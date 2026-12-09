@@ -907,7 +907,8 @@ static void test_guandan(void)
     pb_gd_start(&g, &cfg, 2024);
     CHECK_EQ(g.phase, PB_GD_PHASE_PLAYING);
     CHECK_EQ(g.seats, 4);
-    CHECK_EQ(g.current, 0);
+    /* The opening lead is drawn from the seed, so no seat is favoured. */
+    CHECK(g.current < 4);
     int total = 0;
     for (int s = 0; s < 4; s++) {
         CHECK_EQ(pb_gd_cards_left(&g, s), PB_GD_HAND);
@@ -919,8 +920,23 @@ static void test_guandan(void)
     for (int s = 0; s < 4; s++) {
         CHECK(pb_tiles_equal(&g.hands[s], &g2.hands[s]));
     }
+    CHECK_EQ(g.current, g2.current);
+
+    CASE("gd opening lead is not a fixed seat");
+    bool lead_seen[4] = {false, false, false, false};
+    for (uint64_t seed = 1; seed <= 24; seed++) {
+        static pb_gd_t lead_sim;
+        pb_gd_start(&lead_sim, &cfg, seed);
+        CHECK(lead_sim.current < 4);
+        lead_seen[lead_sim.current] = true;
+    }
+    for (int s = 0; s < 4; s++) {
+        CHECK(lead_seen[s]);
+    }
 
     CASE("gd rejects out of turn and bad plays");
+    /* The rule cases below do not depend on who leads, so pin the seat. */
+    g.current = 0;
     const char *reason = NULL;
     pb_tiles_t one = gd_set("0,1");
     CHECK(!pb_gd_action(&g, 1, "play", &one, &reason));
@@ -1168,30 +1184,50 @@ static void test_mahjong(void)
     pb_mj_config_default(&cfg);
     pb_mj_start(&g, &cfg, 3);
     CHECK_EQ(g.phase, PB_MJ_PHASE_DINGQUE);
-    CHECK_EQ(g.current, 0);
+    /* The dealer is drawn from the seed and picks first, clockwise. */
+    uint8_t d = g.dealer;
+    uint8_t n1 = (uint8_t)((d + 1) % 4);
+    uint8_t n2 = (uint8_t)((d + 2) % 4);
+    uint8_t n3 = (uint8_t)((d + 3) % 4);
+    CHECK(d < 4);
+    CHECK_EQ(g.current, d);
     CHECK_EQ(pb_mj_wall_left(&g), PB_MJ_WALL - PB_MJ_HAND * 4 - 1);
-    CHECK_EQ(pb_mj_cards_left(&g, 0), PB_MJ_HAND + 1);
-    CHECK_EQ(pb_mj_cards_left(&g, 1), PB_MJ_HAND);
-    CHECK(!pb_mj_is_turn(&g, 1));
-    CHECK(pb_mj_is_turn(&g, 0));
+    CHECK_EQ(pb_mj_cards_left(&g, d), PB_MJ_HAND + 1);
+    CHECK_EQ(pb_mj_cards_left(&g, n1), PB_MJ_HAND);
+    CHECK(!pb_mj_is_turn(&g, n1));
+    CHECK(pb_mj_is_turn(&g, d));
     /* not a suit */
-    CHECK(!pb_mj_action(&g, 0, "dingque", NULL, 3, &reason));
+    CHECK(!pb_mj_action(&g, d, "dingque", NULL, 3, &reason));
     /* not the seat on turn */
-    CHECK(!pb_mj_action(&g, 1, "dingque", NULL, 0, &reason));
-    CHECK(pb_mj_action(&g, 0, "dingque", NULL, 2, &reason));
-    CHECK_EQ(g.current, 1);
-    CHECK(pb_mj_action(&g, 1, "dingque", NULL, 0, &reason));
-    CHECK_EQ(g.current, 2);
-    CHECK(pb_mj_action(&g, 2, "dingque", NULL, 0, &reason));
+    CHECK(!pb_mj_action(&g, n1, "dingque", NULL, 0, &reason));
+    CHECK(pb_mj_action(&g, d, "dingque", NULL, 2, &reason));
+    CHECK_EQ(g.current, n1);
+    CHECK(pb_mj_action(&g, n1, "dingque", NULL, 0, &reason));
+    CHECK_EQ(g.current, n2);
+    CHECK(pb_mj_action(&g, n2, "dingque", NULL, 0, &reason));
     CHECK_EQ(g.phase, PB_MJ_PHASE_DINGQUE);
-    CHECK(pb_mj_action(&g, 3, "dingque", NULL, 2, &reason));
+    CHECK(pb_mj_action(&g, n3, "dingque", NULL, 2, &reason));
     CHECK_EQ(g.phase, PB_MJ_PHASE_PLAYING);
     CHECK_EQ(g.current, g.dealer);
-    CHECK_EQ(g.dingque[0], 2);
-    CHECK_EQ(g.dingque[1], 0);
-    CHECK_EQ(g.dingque[3], 2);
+    CHECK_EQ(g.dingque[d], 2);
+    CHECK_EQ(g.dingque[n1], 0);
+    CHECK_EQ(g.dingque[n3], 2);
     /* the suit can no longer be changed once play has started */
-    CHECK(!pb_mj_action(&g, 0, "dingque", NULL, 0, &reason));
+    CHECK(!pb_mj_action(&g, d, "dingque", NULL, 0, &reason));
+
+    CASE("mj dealer is not a fixed seat");
+    bool dealer_seen[4] = {false, false, false, false};
+    for (uint64_t seed = 1; seed <= 24; seed++) {
+        static pb_mj_t dealer_sim;
+        pb_mj_start(&dealer_sim, &cfg, seed);
+        CHECK(dealer_sim.dealer < 4);
+        CHECK_EQ(dealer_sim.current, dealer_sim.dealer);
+        CHECK_EQ(pb_mj_cards_left(&dealer_sim, dealer_sim.dealer), PB_MJ_HAND + 1);
+        dealer_seen[dealer_sim.dealer] = true;
+    }
+    for (int s = 0; s < 4; s++) {
+        CHECK(dealer_seen[s]);
+    }
 
     CASE("mj dingque rejects a second pick");
     g = mj_table();
@@ -1301,24 +1337,33 @@ static void test_mahjong(void)
     pb_json_t j;
     pb_cards_t hand = 99;
     uint8_t s0 = pb_game_current_seat(&game);
-    CHECK_EQ(s0, 0);
+    /* The dealer (and first dingque) is drawn from the seed, not fixed to 0. */
+    CHECK(s0 < 4);
+    CHECK_EQ(s0, game.u.mj.dealer);
     pb_json_init(&j, buf, sizeof(buf));
     pb_game_view(&game, s0, &j, &hand);
     CHECK_EQ(hand, 0); /* the tile set does not fit in 64 bits */
     CHECK(strstr(buf, "\"game\":\"mahjong\"") != NULL);
     CHECK(strstr(buf, "\"phase\":\"dingque\"") != NULL);
     CHECK(strstr(buf, "\"wall\":55") != NULL);
-    CHECK(strstr(buf, "\"cardsLeft\":[14,13,13,13]") != NULL);
+    CHECK(strstr(buf, "\"cardsLeft\":[") != NULL);
     CHECK(strstr(buf, "\"hand\":[") != NULL);
     CHECK(strstr(buf, "\"yourTurn\":true") != NULL);
-    CHECK_EQ(pb_game_cards_left(&game, 0), 14);
+    /* Only the dealer holds 14 tiles; everyone else holds 13. */
+    CHECK_EQ(pb_game_cards_left(&game, s0), 14);
+    for (uint8_t s = 0; s < 4; s++) {
+        if (s != s0) {
+            CHECK_EQ(pb_game_cards_left(&game, s), 13);
+        }
+    }
     CHECK_EQ(pb_game_winner(&game), 0xFF);
     CHECK(!pb_game_over(&game));
     /* another seat cannot pick for the dealer, and unknown verbs fail */
-    CHECK(!pb_game_action(&game, 1, "dingque", 0, NULL, 0, &reason));
-    CHECK(!pb_game_action(&game, 0, "play", 0, NULL, 0, &reason));
-    CHECK(pb_game_action(&game, 0, "dingque", 0, NULL, 2, &reason));
-    CHECK_EQ(pb_game_current_seat(&game), 1);
+    uint8_t other = (uint8_t)((s0 + 1) % 4);
+    CHECK(!pb_game_action(&game, other, "dingque", 0, NULL, 0, &reason));
+    CHECK(!pb_game_action(&game, s0, "play", 0, NULL, 0, &reason));
+    CHECK(pb_game_action(&game, s0, "dingque", 0, NULL, 2, &reason));
+    CHECK_EQ(pb_game_current_seat(&game), other);
 }
 
 /* ------------------------------------------------------------------------- */

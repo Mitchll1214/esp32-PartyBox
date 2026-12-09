@@ -136,6 +136,7 @@ typedef struct {
     uint32_t next_token;
     uint64_t now_ms;       /* last clock seen, used by disconnect() */
     uint32_t wall_clock;   /* Unix seconds, stamped on records at settle time */
+    uint64_t entropy;      /* device entropy, mixed into every shuffle seed */
 } pb_lobby_t;
 
 /* `scratch` must be a caller owned buffer of at least `cap` bytes used to build
@@ -216,6 +217,12 @@ void pb_lobby_tick(pb_lobby_t *l, uint64_t now_ms);
 /* Wall clock used for the `at` field of stored records. The device layer sets
  * it from time(NULL); until it is set the monotonic clock is used instead. */
 void pb_lobby_set_wall_clock(pb_lobby_t *l, uint32_t unix_seconds);
+
+/* Hardware entropy (esp_random() on the device). Mixed into the shuffle seed of
+ * every hand, so the deal cannot be predicted from the source code. The device
+ * layer should refresh it on each tick; a value of 0 still mixes the room id and
+ * hand counter, which keeps the host tests reproducible. */
+void pb_lobby_set_entropy(pb_lobby_t *l, uint64_t entropy);
 
 /* ---- maintenance --------------------------------------------------------- */
 

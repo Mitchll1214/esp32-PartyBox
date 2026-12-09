@@ -425,7 +425,11 @@ void pb_gd_start(pb_gd_t *g, const pb_gd_config_t *cfg, uint64_t seed)
 
     gd_deal(g, seed);
     g->phase = PB_GD_PHASE_PLAYING;
-    g->current = 0; /* seat 0 leads the first round */
+    /* The opening lead is drawn from the same seed. A fixed seat would always
+     * hand the first move (and the 接风 advantage) to the same player. */
+    pb_rng_t lead_rng;
+    pb_rng_seed(&lead_rng, seed ^ 0x9E3779B97F4A7C15ULL);
+    g->current = (uint8_t)pb_rng_below(&lead_rng, g->seats);
 }
 
 bool pb_gd_is_turn(const pb_gd_t *g, uint8_t seat)

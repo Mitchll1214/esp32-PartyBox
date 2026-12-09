@@ -391,8 +391,13 @@ static bool room_begin_hand(pb_lobby_t *l, pb_room_t *r, const char **err)
 
     r->seed = (r->seed ? r->seed * 6364136223846793005ULL + 1442695040888963407ULL
                        : 0x1234567890ABCDEFULL);
+    /* Fold in the device entropy so the deal cannot be replayed from the source
+     * code. Without a device layer (host tests) `entropy` stays 0 and the seed
+     * sequence is fully deterministic. */
+    uint64_t shuffle_seed = r->seed ^ l->entropy ^ ((uint64_t)r->id << 40) ^
+                            ((uint64_t)r->hands_played << 16);
     r->hands_played++;
-    if (!pb_game_start(&r->game_state, &rules, r->seed)) {
+    if (!pb_game_start(&r->game_state, &rules, shuffle_seed)) {
         if (err) {
             *err = "游戏暂时不可用";
         }
@@ -706,6 +711,13 @@ void pb_lobby_set_wall_clock(pb_lobby_t *l, uint32_t unix_seconds)
 {
     if (l) {
         l->wall_clock = unix_seconds;
+    }
+}
+
+void pb_lobby_set_entropy(pb_lobby_t *l, uint64_t entropy)
+{
+    if (l) {
+        l->entropy = entropy;
     }
 }
 

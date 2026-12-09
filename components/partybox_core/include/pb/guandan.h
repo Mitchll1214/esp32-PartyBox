@@ -23,7 +23,8 @@
  *
  * Simplifications documented in docs/RULES.md: the wild-card rule for the heart
  * level card ("逢人配") is not implemented, the level card takes part in
- * straights at its natural position, and seat 0 leads the first round.
+ * straights at its natural position, and the opening lead is drawn from the
+ * shuffle seed so no seat is favoured.
  */
 #ifndef PB_GUANDAN_H
 #define PB_GUANDAN_H

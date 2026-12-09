@@ -239,7 +239,7 @@
 | `finishOrder` | — | — | 已出完的座位，按名次排列 |
 | `cardsLeft` | 每座位剩余张数 | 同左 | 同左 |
 | `hand` | **只有你自己的牌** | 同左 | 同左（允许重复 ID） |
-| `bottom` | 底牌（开局后为空数组） | — | — |
+| `bottom` | 底牌；`bidding` 阶段为空数组（防止叫牌前看到底牌），`playing` 后归地主所有也为空 | — | — |
 | `lastPlayer` | 最后出牌者，`null` 表示自由领出 | 同左 | 同左 |
 | `table` | 桌面牌型，自由领出时为 `null` | 同左 | `cards` 为牌 ID 数组，`type` 用掼蛋牌型名 |
 | `yourTurn` / `currentSeat` / `over` | ✅ | ✅ | ✅ |

@@ -26,39 +26,97 @@
     screen: 'login',
     retry: 0,
     manualClose: false,
-    pingTimer: null
+    pingTimer: null,
+    landscapeOk: false // the player dismissed the "turn the phone" hint
   };
 
   var $ = function (id) { return document.getElementById(id); };
 
   // ---------------------------------------------------------------- cards ----
   var RANKS = ['3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2'];
-  var SUITS = ['\u2660', '\u2665', '\u2663', '\u2666']; // spade heart club diamond
+  var SUIT_KEY = ['spade', 'heart', 'club', 'diamond'];
+  var SUIT_GLYPH = { spade: '\u2660', heart: '\u2665', club: '\u2663', diamond: '\u2666' };
+
+  /* Filled 24x24 suit silhouettes, so a card face is a real drawing instead of
+   * a font glyph that changes shape between Android and iOS. */
+  var SUIT_PATH = {
+    spade: 'M12 1.6C12 1.6 3.9 8.9 3.9 13.9a4.6 4.6 0 0 0 8.1 2.7 4.6 4.6 0 0 0 8.1-2.7C20.1 8.9 12 1.6 12 1.6Z' +
+           'M9.7 15.1c-.3 2.3-1.5 4-3.1 5.5h10.8c-1.6-1.5-2.8-3.2-3.1-5.5Z',
+    heart: 'M12 21.6S3.2 15.7 3.2 9.7A4.9 4.9 0 0 1 12 6.6a4.9 4.9 0 0 1 8.8 3.1c0 6-8.8 11.9-8.8 11.9Z',
+    club: 'M12 2.2a3.6 3.6 0 0 0-3.1 5.4 3.6 3.6 0 1 0-1.5 6.9 3.6 3.6 0 0 0 3.5-1.4c-.2 2.7-1.2 4.8-2.8 6.5h7.8c-1.6-1.7-2.6-3.8-2.8-6.5a3.6 3.6 0 0 0 3.5 1.4 3.6 3.6 0 1 0-1.5-6.9A3.6 3.6 0 0 0 12 2.2Z',
+    diamond: 'M12 1.4 19.7 12 12 22.6 4.3 12Z',
+  };
 
   function cardInfo(id) {
-    if (id === 52) { return { rank: '小王', suit: '', red: true, joker: true }; }
-    if (id === 53) { return { rank: '大王', suit: '', red: true, joker: true }; }
+    if (id === 52) { return { rank: '小王', short: '小', suit: '', red: true, joker: true }; }
+    if (id === 53) { return { rank: '大王', short: '大', suit: '', red: true, joker: true }; }
     var r = Math.floor(id / 4);
     var s = id % 4;
-    return { rank: RANKS[r], suit: SUITS[s], red: (s === 1 || s === 3), joker: false };
+    return { rank: RANKS[r], short: RANKS[r], suit: SUIT_GLYPH[SUIT_KEY[s]],
+             key: SUIT_KEY[s], red: (s === 1 || s === 3), joker: false };
   }
 
+  function suitIcon(key, cls) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'suit ' + (cls || ''));
+    svg.setAttribute('aria-hidden', 'true');
+    var p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', SUIT_PATH[key]);
+    p.setAttribute('fill', 'currentColor');
+    svg.appendChild(p);
+    return svg;
+  }
+
+  /* One card face: top-left rank+suit, a centred suit, and an inverted
+   * bottom-right corner, like a real playing card. On the cloth (`small`) the
+   * centre pip shrinks and the bottom corner is dropped, because at 35px wide
+   * a mirrored corner would collide with the rank. */
   function cardEl(id, small) {
     var c = cardInfo(id);
     var el = document.createElement('div');
     el.className = 'pcard' + (small ? ' small' : '') + (c.red ? ' red' : '') +
-                   (c.joker ? ' joker' : '');
+                   (c.joker ? ' joker' : '') + (c.key ? ' suit-' + c.key : '');
     el.dataset.card = String(id);
-    var r = document.createElement('span');
-    r.className = 'r';
-    r.textContent = c.rank;
-    el.appendChild(r);
-    if (!c.joker) {
-      var s = document.createElement('span');
-      s.className = 's';
-      s.textContent = c.suit;
-      el.appendChild(s);
+
+    function corner(cls) {
+      var box = document.createElement('span');
+      box.className = 'corner ' + cls;
+      var r = document.createElement('span');
+      /* "10" is two digits in a column meant for one, so it gets its own class
+       * with a tighter size and tracking instead of overflowing the corner. */
+      r.className = 'r' + (c.short === '10' ? ' ten' : '');
+      r.textContent = c.short;
+      box.appendChild(r);
+      if (!c.joker) { box.appendChild(suitIcon(c.key, 'cs')); }
+      return box;
     }
+
+    el.appendChild(corner('tl'));
+
+    var pip = document.createElement('span');
+    pip.className = 'pip';
+    if (c.joker) {
+      pip.classList.add('joker-pip');
+      var jt = document.createElement('span');
+      jt.className = 'jt';
+      jt.textContent = 'JOKER';
+      pip.appendChild(jt);
+    } else {
+      pip.appendChild(suitIcon(c.key, 'big'));
+    }
+    el.appendChild(pip);
+
+    if (!small) { el.appendChild(corner('br')); }
+    return el;
+  }
+
+  /* Face-down card: the diamond-lattice back, used for other seats' hands. */
+  function cardBackEl(small) {
+    var el = document.createElement('div');
+    el.className = 'pcard back' + (small ? ' mini' : '');
+    el.setAttribute('aria-hidden', 'true');
     return el;
   }
 
@@ -77,6 +135,8 @@
       $('screen-' + s).hidden = (s !== name);
     });
     if (name !== 'table') { clearSel(); }
+    document.body.classList.toggle('on-table', name === 'table');
+    updateRotateHint();
   }
 
   function setConn(state, text) {
@@ -450,6 +510,30 @@
     renderActions(v, me, players);
   }
 
+  /* Keep every hand on one row. Guandan deals 27 cards and a 390px phone gives
+   * roughly 380px of usable width, so the cards have to overlap. The overlap is
+   * measured from the real layout instead of assumed, because the card width
+   * changes at the 380px breakpoint and with the device pixel ratio. */
+  function fitHand() {
+    var box = $('hand');
+    if (!box) { return; }
+    var cards = box.children;
+    if (!cards.length) { box.style.removeProperty('--overlap'); return; }
+    box.style.setProperty('--overlap', '0px');
+
+    var avail = box.clientWidth - 8;
+    var cardW = cards[0].getBoundingClientRect().width || 46;
+    if (!avail || !cardW) { return; }
+    var total = cardW * cards.length;
+    if (total <= avail) { box.style.removeProperty('--overlap'); return; }
+
+    /* Spread the shortfall over the gaps, but never hide more than 78% of a
+     * card: the rank in the top-left corner must stay readable. */
+    var overlap = (total - avail) / (cards.length - 1);
+    var cap = cardW * 0.78;
+    box.style.setProperty('--overlap', Math.min(overlap, cap).toFixed(2) + 'px');
+  }
+
   // ------------------------------------------------------------- per game ----
   /* Mahjong tile kinds: 0..8 characters (万), 9..17 bamboo (条), 18..26 dots
    * (筒), matching pb/mahjong.h. Poker ids reuse the same numbers, so the
@@ -465,19 +549,108 @@
              suitNo: suit };
   }
 
+  /* Real tile faces, drawn as inline SVG in a 100x140 box. The ivory body,
+   * edge and shadow live in CSS (.mtile); only the engraved face is SVG, so
+   * the drawing scales from the 46px hand tile down to the 28px discard. */
+  var MJ_DOTS = {
+    1: [[50, 70]],
+    2: [[50, 42], [50, 98]],
+    3: [[30, 40], [50, 70], [70, 100]],
+    4: [[34, 46], [66, 46], [34, 94], [66, 94]],
+    5: [[32, 44], [68, 44], [50, 70], [32, 96], [68, 96]],
+    6: [[34, 40], [66, 40], [34, 70], [66, 70], [34, 100], [66, 100]],
+    7: [[34, 34], [66, 34], [34, 62], [66, 62], [50, 86], [34, 112], [66, 112]],
+    8: [[34, 32], [66, 32], [34, 58], [66, 58], [34, 84], [66, 84], [34, 110], [66, 110]],
+    9: [[28, 38], [50, 38], [72, 38], [28, 70], [50, 70], [72, 70], [28, 102], [50, 102], [72, 102]]
+  };
+  var MJ_STICKS = {
+    2: [[50, 42], [50, 98]],
+    3: [[50, 34], [50, 70], [50, 106]],
+    4: [[34, 46], [66, 46], [34, 94], [66, 94]],
+    5: [[34, 42], [66, 42], [50, 70], [34, 98], [66, 98]],
+    6: [[34, 40], [66, 40], [34, 70], [66, 70], [34, 100], [66, 100]],
+    7: [[50, 28], [30, 60], [50, 60], [70, 60], [30, 100], [50, 100], [70, 100]],
+    8: [[26, 44], [42, 44], [58, 44], [74, 44], [26, 96], [42, 96], [58, 96], [74, 96]],
+    9: [[28, 36], [50, 36], [72, 36], [28, 70], [50, 70], [72, 70], [28, 104], [50, 104], [72, 104]]
+  };
+  var MJ_ROW_H = { 2: 42, 3: 28, 4: 34, 5: 26, 6: 24, 7: 21, 8: 30, 9: 22 };
+
+  /* 筒子：同心环，外圈着色、内圈留象牙白，像真牌上的圆孔；一筒整颗红、
+   * 五筒中心一颗红，沿用传统筒子的配色。 */
+  function mjDot(cx, cy, r, red) {
+    var c = red ? '#b3322c' : 'currentColor';
+    return '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + c + '"/>' +
+           '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.74) + '" fill="#fffdf7"/>' +
+           '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.48) + '" fill="' + c + '"/>' +
+           '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.22) + '" fill="#fffdf7"/>';
+  }
+
+  /* 条子：一根竹子，中间一道留白作节，上下各压一道浅刻痕；五条中间那根
+   * 按传统上红。 */
+  function mjStick(cx, cy, h, w, red) {
+    var x = cx - w / 2, y = cy - h / 2;
+    var c = red ? '#b3322c' : 'currentColor';
+    return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h +
+           '" rx="' + (w / 2) + '" fill="' + c + '"/>' +
+           '<rect x="' + (cx - w * 0.15) + '" y="' + (y + w * 0.5) + '" width="' + (w * 0.3) +
+           '" height="' + (h - w) + '" rx="' + (w * 0.15) +
+           '" fill="rgba(255,255,255,.74)"/>' +
+           '<rect x="' + (x + w * 0.08) + '" y="' + (y + h * 0.2) + '" width="' + (w * 0.84) +
+           '" height="1.5" rx="0.75" fill="rgba(0,0,0,.14)"/>' +
+           '<rect x="' + (x + w * 0.08) + '" y="' + (y + h * 0.8) + '" width="' + (w * 0.84) +
+           '" height="1.5" rx="0.75" fill="rgba(0,0,0,.14)"/>';
+  }
+
+  /* 一条是传统的那只鸟：绿身、红冠红尾，28px 下也认得出。 */
+  function mjBird() {
+    return '<path d="M50 20 L58 39 L42 39 Z" fill="#b3322c"/>' +
+           '<circle cx="50" cy="49" r="13" fill="currentColor"/>' +
+           '<path d="M63 51 L86 57 L64 63 Z" fill="#c98a1e"/>' +
+           '<ellipse cx="50" cy="93" rx="21" ry="27" fill="currentColor"/>' +
+           '<path d="M50 116 L26 136 L74 136 Z" fill="#b3322c"/>' +
+           '<circle cx="45" cy="46" r="3.4" fill="#fffdf7"/>' +
+           '<path d="M31 93 Q50 108 69 93" fill="none" stroke="rgba(255,255,255,.72)" stroke-width="2.8"/>' +
+           '<path d="M38 78 Q50 88 62 78" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="2.2"/>';
+  }
+
+  function mjFace(kind) {
+    var suit = Math.floor(kind / 9);
+    var n = (kind % 9) + 1;
+    var body = '';
+    if (suit === 0) {
+      body = '<text class="mn" x="50" y="66" text-anchor="middle">' + MJ_NUMS[n - 1] + '</text>' +
+             '<text class="mw" x="50" y="128" text-anchor="middle">萬</text>';
+    } else if (suit === 1) {
+      if (n === 1) {
+        body = mjBird();
+      } else {
+        var sticks = MJ_STICKS[n] || [];
+        var h = MJ_ROW_H[n] || 26;
+        var w = n >= 8 ? 8 : 11;
+        var redStick = n === 5 ? 2 : -1; /* 五条中间那根 */
+        for (var i = 0; i < sticks.length; i++) {
+          body += mjStick(sticks[i][0], sticks[i][1], h, w, i === redStick);
+        }
+      }
+    } else {
+      var dots = MJ_DOTS[n] || [];
+      var r = n === 1 ? 27 : n === 2 ? 21 : n <= 4 ? 17 : n <= 6 ? 15 : n === 7 ? 13 : 12;
+      var allRed = n === 1;        /* 一筒整颗红 */
+      var redDot = n === 5 ? 2 : -1; /* 五筒中心那颗红 */
+      for (var k = 0; k < dots.length; k++) {
+        body += mjDot(dots[k][0], dots[k][1], r, allRed || k === redDot);
+      }
+    }
+    return '<svg class="mface" viewBox="0 0 100 140" preserveAspectRatio="xMidYMid meet">' +
+           body + '</svg>';
+  }
+
   function tileEl(kind, small) {
     var t = tileInfo(kind);
     var el = document.createElement('div');
     el.className = 'mtile' + (small ? ' small' : '') +
                    (t.suitNo === 0 ? ' wan' : t.suitNo === 1 ? ' tiao' : ' tong');
-    var r = document.createElement('span');
-    r.className = 'r';
-    r.textContent = t.rank;
-    var s = document.createElement('span');
-    s.className = 's';
-    s.textContent = t.suit;
-    el.appendChild(r);
-    el.appendChild(s);
+    el.innerHTML = mjFace(kind);
     return el;
   }
 
@@ -517,49 +690,106 @@
     return n + ' 张';
   }
 
-  function renderOpponents(v, players, me) {
-    var box = $('opponents');
-    box.innerHTML = '';
-    for (var s = 0; s < v.seats; s++) {
-      if (s === me) { continue; }
-      var active = v.currentSeat === s || !!(v.pending && v.pending.seat === s);
-      var d = document.createElement('div');
-      d.className = 'opponent' + (active ? ' active' : '') + (seatOut(v, s) ? ' out' : '');
+  /* Where an opponent sits around the felt. Seats are spread evenly on an arc
+   * that runs from the left edge (180°) over the top (90°) to the right edge
+   * (0°), skipping the seat at the bottom, which is the local player. The
+   * thresholds keep 2-player tables on the sides and 3-player tables on
+   * left / top / right instead of stacking everything along the top. */
+  function seatRail(index, total) {
+    var angle = 180 - (index + 1) * 180 / (total + 1);
+    if (angle >= 115) { return 'left'; }
+    if (angle <= 65) { return 'right'; }
+    return 'top';
+  }
 
+  function seatCardBacks(v, s) {
+    var n = (v.cardsLeft && v.cardsLeft[s] !== undefined) ? v.cardsLeft[s] : 0;
+    var wrap = document.createElement('div');
+    wrap.className = 'backs';
+    var shown = Math.max(0, Math.min(3, n));
+    for (var i = 0; i < shown; i++) {
+      var b = cardBackEl(true);
+      b.style.setProperty('--i', String(i));
+      wrap.appendChild(b);
+    }
+    return wrap;
+  }
+
+  function renderOpponents(v, players, me) {
+    var rails = { top: $('seatsTop'), left: $('seatsLeft'), right: $('seatsRight') };
+    rails.top.innerHTML = '';
+    rails.left.innerHTML = '';
+    rails.right.innerHTML = '';
+
+    /* Collect the other seats in seating order, then deal them onto the rails
+     * so the arrangement matches the circle instead of the seat numbering. */
+    var others = [];
+    for (var s = 0; s < v.seats; s++) {
+      if (s !== me) { others.push(s); }
+    }
+
+    others.forEach(function (seat, i) {
+      var active = v.currentSeat === seat || !!(v.pending && v.pending.seat === seat);
+      var d = document.createElement('div');
+      d.className = 'opponent' + (active ? ' active' : '') +
+                    (seatOut(v, seat) ? ' out' : '') + (active ? ' turn' : '');
+
+      var head = document.createElement('div');
+      head.className = 'op-head';
+
+      var avatar = document.createElement('div');
+      avatar.className = 'avatar';
+      avatar.textContent = (nameOf(players, seat) || '?').slice(0, 1);
+      head.appendChild(avatar);
+
+      var meta = document.createElement('div');
+      meta.className = 'op-meta';
       var nm = document.createElement('div');
       nm.className = 'nm';
-      nm.textContent = nameOf(players, s);
-      d.appendChild(nm);
-
+      nm.textContent = nameOf(players, seat);
+      meta.appendChild(nm);
       var cnt = document.createElement('div');
       cnt.className = 'cnt';
-      cnt.textContent = handBox(v, s);
-      d.appendChild(cnt);
+      cnt.textContent = handBox(v, seat);
+      meta.appendChild(cnt);
+      head.appendChild(meta);
+      d.appendChild(head);
 
       var tags = [];
       if (v.game === 'doudizhu' && v.landlord !== null && v.landlord !== undefined) {
-        if (v.landlord === s) { tags.push('地主'); }
+        if (v.landlord === seat) { tags.push('地主'); }
         else { tags.push('农民'); }
       }
-      if (v.game === 'guandan' && me >= 0 && (s & 1) === (me & 1)) { tags.push('队友'); }
-      if (v.game === 'zhajinhua' && v.looked && v.looked[s]) { tags.push('已看牌'); }
-      if (v.game === 'mahjong' && v.dingque && v.dingque[s] !== null &&
-          v.dingque[s] !== undefined) {
-        tags.push('缺' + suitName(v.dingque[s]));
+      if (v.game === 'guandan' && me >= 0 && (seat & 1) === (me & 1)) { tags.push('队友'); }
+      if (v.game === 'zhajinhua' && v.looked && v.looked[seat]) { tags.push('已看牌'); }
+      if (v.game === 'mahjong' && v.dingque && v.dingque[seat] !== null &&
+          v.dingque[seat] !== undefined) {
+        tags.push('缺' + suitName(v.dingque[seat]));
       }
-      tags.forEach(function (text) {
-        var t = document.createElement('div');
-        t.className = 'role';
-        t.textContent = text;
-        d.appendChild(t);
-      });
+      if (tags.length) {
+        var row = document.createElement('div');
+        row.className = 'roles';
+        tags.forEach(function (text) {
+          var t = document.createElement('span');
+          t.className = 'role';
+          t.textContent = text;
+          row.appendChild(t);
+        });
+        d.appendChild(row);
+      }
+
+      /* The face-down stack is the visual cue for "this many cards left"; the
+       * number next to it stays exact for tables above 3 cards. */
+      if (!seatOut(v, seat) && v.game !== 'mahjong') {
+        d.appendChild(seatCardBacks(v, seat));
+      }
 
       /* Mahjong melds are public information: show the peng / gang groups so
        * the table knows what every seat has exposed. */
-      if (v.game === 'mahjong' && v.melds && v.melds[s] && v.melds[s].length) {
+      if (v.game === 'mahjong' && v.melds && v.melds[seat] && v.melds[seat].length) {
         var mrow = document.createElement('div');
         mrow.className = 'melds';
-        v.melds[s].forEach(function (m) {
+        v.melds[seat].forEach(function (m) {
           var g = document.createElement('span');
           g.className = 'meld';
           g.textContent = meldName(m) + tileName(m.tile);
@@ -567,8 +797,9 @@
         });
         d.appendChild(mrow);
       }
-      box.appendChild(d);
-    }
+
+      rails[seatRail(i, others.length)].appendChild(d);
+    });
   }
 
   /* Table banner: one line that tells a player what the round is waiting for. */
@@ -708,6 +939,10 @@
     $('myStatus').textContent = (me >= 0 ? nameOf(players, me) : '') +
       (hidden ? ' · 牌面未看' : ' · ' + mine.length +
         (v.game === 'mahjong' ? ' 张' : ' 张')) + extra;
+
+    /* Cards are in the DOM now; measure the row and overlap only as much as the
+     * current width requires. */
+    fitHand();
   }
 
   function addAction(label, cls, disabled, fn) {
@@ -991,6 +1226,62 @@
         else if (S.ws.readyState === 1 && S.screen === 'lobby') { send({ t: 'rooms' }); }
       }
     });
+
+    /* The table is designed for landscape. Offer a one-tap rotation into
+     * fullscreen, but never trap the player: the hint is dismissible and the
+     * portrait layout still works. */
+    $('btnRotateGo').onclick = function () {
+      requestLandscape();
+      S.landscapeOk = true;
+      updateRotateHint();
+    };
+    $('btnRotateSkip').onclick = function () {
+      S.landscapeOk = true;
+      updateRotateHint();
+    };
+    window.addEventListener('orientationchange', updateRotateHint);
+    window.addEventListener('resize', function () {
+      updateRotateHint();
+      if (S.screen === 'table') { fitHand(); }
+    });
+  }
+
+  /* Ask the browser to go fullscreen and lock to landscape. Both calls need the
+   * click that got us here, and both are optional: iOS Safari has no
+   * screen.orientation.lock and some WebViews refuse fullscreen, so every step
+   * is guarded and a refusal just leaves the player rotating by hand. */
+  function requestLandscape() {
+    var root = document.documentElement;
+    var lock = function () {
+      var so = window.screen && window.screen.orientation;
+      if (!so || typeof so.lock !== 'function') { return; }
+      try {
+        var p = so.lock('landscape');
+        if (p && typeof p.catch === 'function') { p.catch(function () {}); }
+      } catch (e) { /* not supported here: manual rotation it is */ }
+    };
+
+    var fs = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (!fs) { lock(); return; }
+    try {
+      var res = fs.call(root);
+      if (res && typeof res.then === 'function') { res.then(lock, lock); }
+      else { lock(); }
+    } catch (e) { lock(); }
+  }
+
+  function isPortrait() {
+    if (window.matchMedia && window.matchMedia('(orientation: portrait)').matches) {
+      return true;
+    }
+    return window.innerHeight > window.innerWidth;
+  }
+
+  /* The whole client is laid out for a phone held sideways, so the hint is
+   * offered on every screen, not just the felt. It is dismissible and the
+   * portrait layouts below still work, so nobody is ever trapped. */
+  function updateRotateHint() {
+    $('rotateHint').hidden = S.landscapeOk || !isPortrait();
   }
 
   // ------------------------------------------------------------------ boot ----
@@ -998,6 +1289,9 @@
     fillStakes();
     bind();
     $('nameInput').value = S.name;
+    /* The whole client is landscape-first, so ask for the rotation as soon as
+     * the page opens -- before the player has picked a name or a room. */
+    updateRotateHint();
     if (S.name) {
       // Returning player: go straight in, the token restores the seat.
       connect();

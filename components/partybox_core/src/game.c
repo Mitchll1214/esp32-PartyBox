@@ -692,10 +692,15 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
         }
         pb_json_key(out, "bottom");
         pb_json_arr_open(out);
-        uint8_t ids[PB_DDZ_BOTTOM];
-        int n = pb_cards_to_array(d->bottom, ids, PB_DDZ_BOTTOM);
-        for (int i = 0; i < n; i++) {
-            pb_json_int(out, ids[i]);
+        /* The three bottom cards stay hidden until the landlord is decided:
+         * a bidder must not see them before choosing whether to bid. Once play
+         * starts they belong to the landlord and the pool is empty. */
+        if (d->phase == PB_DDZ_PHASE_PLAYING || d->phase == PB_DDZ_PHASE_OVER) {
+            uint8_t ids[PB_DDZ_BOTTOM];
+            int n = pb_cards_to_array(d->bottom, ids, PB_DDZ_BOTTOM);
+            for (int i = 0; i < n; i++) {
+                pb_json_int(out, ids[i]);
+            }
         }
         pb_json_arr_close(out);
     } else if (g->kind == PB_GAME_PAODEKUAI) {

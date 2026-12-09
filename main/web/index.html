@@ -33,7 +33,7 @@
 
   <!-- 大厅 -->
   <section class="screen" id="screen-lobby" hidden>
-    <div class="card">
+    <div class="card" id="cardRooms">
       <div class="row between">
         <h2>房间</h2>
         <button class="btn ghost" id="btnRefreshRooms">刷新</button>
@@ -42,7 +42,7 @@
       <p class="muted small" id="lobbyEmpty" hidden>还没有房间，创建一桌吧。</p>
     </div>
 
-    <div class="card">
+    <div class="card" id="cardCreate">
       <h2>开新桌</h2>
       <div class="row">
         <label class="field grow">
@@ -63,7 +63,7 @@
       <button class="btn primary block" id="btnCreate">创建房间</button>
     </div>
 
-    <div class="card">
+    <div class="card" id="cardBoard">
       <div class="row between">
         <h2>排行榜</h2>
         <button class="btn ghost" id="btnHistory">战绩</button>
@@ -98,19 +98,54 @@
 
   <!-- 牌桌 -->
   <section class="screen table-screen" id="screen-table" hidden>
-    <div class="opponents" id="opponents"></div>
+    <div class="table-stage">
+      <div class="seat-rail rail-top" id="seatsTop"></div>
+      <div class="seat-rail rail-left" id="seatsLeft"></div>
 
-    <div class="table-center">
-      <div class="table-info" id="tableInfo"></div>
-      <div class="plays" id="tablePlay"></div>
-    </div>
+      <div class="table-felt">
+        <!-- 中央压印：双环 + 四花色 + 品牌字，模拟真牌桌绒布上的烫印 -->
+        <div class="felt-mark" aria-hidden="true">
+          <svg viewBox="0 0 120 120" role="presentation">
+            <circle class="fm-outer" cx="60" cy="60" r="56"/>
+            <circle class="fm-inner" cx="60" cy="60" r="45"/>
+            <path class="fm-suit" d="M60 18.4c0 0-6.6 6-6.6 10.1a3.8 3.8 0 0 0 6.6 2.2 3.8 3.8 0 0 0 6.6-2.2c0-4.1-6.6-10.1-6.6-10.1Z"/>
+            <path class="fm-suit" d="M60 101.6c0 0 6.6-6 6.6-10.1a3.8 3.8 0 0 0-6.6-2.2 3.8 3.8 0 0 0-6.6 2.2c0 4.1 6.6 10.1 6.6 10.1Z"/>
+            <path class="fm-suit" d="M18.4 60c0 0 6 6.6 10.1 6.6a3.8 3.8 0 0 0 2.2-6.6 3.8 3.8 0 0 0-2.2-6.6c-4.1 0-10.1 6.6-10.1 6.6Z"/>
+            <path class="fm-suit" d="M101.6 60c0 0-6 6.6-10.1 6.6a3.8 3.8 0 0 1-2.2-6.6 3.8 3.8 0 0 1 2.2-6.6c4.1 0 10.1 6.6 10.1 6.6Z"/>
+            <text class="fm-brand" x="60" y="66" text-anchor="middle">PARTYBOX</text>
+          </svg>
+        </div>
+        <div class="table-info" id="tableInfo"></div>
+        <div class="plays" id="tablePlay"></div>
+      </div>
 
-    <div class="me">
-      <div class="my-status" id="myStatus"></div>
-      <div class="hand" id="hand"></div>
-      <div class="actions" id="actions"></div>
+      <div class="seat-rail rail-right" id="seatsRight"></div>
+
+      <div class="me">
+        <div class="my-status" id="myStatus"></div>
+        <div class="hand" id="hand"></div>
+        <div class="actions" id="actions"></div>
+      </div>
     </div>
   </section>
+
+  <!-- 横屏引导：整个客户端（大厅 / 房间 / 牌桌 / 结算）都按横屏排版 -->
+  <div class="rotate-hint" id="rotateHint" hidden>
+    <div class="rotate-card">
+      <svg class="rotate-icon" viewBox="0 0 120 96" role="presentation">
+        <!-- 横屏手机 + 屏幕里的牌桌 + 旋转箭头 -->
+        <rect class="ri-body" x="20" y="30" width="80" height="46" rx="7"/>
+        <rect class="ri-screen" x="25" y="35" width="70" height="36" rx="4"/>
+        <ellipse class="ri-felt" cx="60" cy="53" rx="24" ry="11"/>
+        <path class="ri-arrow" d="M100 18A32 32 0 0 0 46 12"/>
+        <path class="ri-arrow-head" d="M46 6.5l2.5 10.5-9.5-4z"/>
+      </svg>
+      <p class="rotate-title">请横屏进入游戏</p>
+      <p class="muted small">大厅、房间、牌桌和结算都按横屏排版。点下面的按钮会全屏并锁定横屏。</p>
+      <button class="btn primary block" id="btnRotateGo">横屏全屏进入</button>
+      <button class="btn ghost block" id="btnRotateSkip">先这样玩</button>
+    </div>
+  </div>
 
   <!-- 结算 -->
   <section class="screen" id="screen-result" hidden>

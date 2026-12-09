@@ -13,8 +13,9 @@
  * the two mappings.
  *
  * Round flow:
- *   DINGQUE  every seat picks the one suit it will give up (定缺). The round
- *            starts once all four seats have picked; the dealer leads.
+ *   DINGQUE  every seat picks the one suit it will give up (定缺). The dealer
+ *            (drawn from the shuffle seed) picks first, then the turn runs
+ *            clockwise; the round starts once all four seats have picked.
  *   PLAYING  tiles are drawn and discarded, with peng / gang / hu.
  *   OVER     a winner has been recorded and only one seat is still drawing,
  *            or the wall is empty.

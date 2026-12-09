@@ -126,7 +126,10 @@
         robot_fill_delay_s: cfg.table.robot_fill_delay_s,
         max_rooms: +$('maxRooms').value,
         turn_seconds: +$('turnSeconds').value,
-        strict_rules: $('strictRules').checked
+        /* No control for strict_rules in the page; keep whatever the device
+         * has instead of reading a missing element (that used to throw and
+         * make the whole save button do nothing). */
+        strict_rules: !!(cfg.table && cfg.table.strict_rules)
       },
       games: {}
     };

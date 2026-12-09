@@ -97,6 +97,10 @@ static void tick_task(void *arg)
         pb_ws_tick();
         since_wifi += PB_TICK_MS;
         since_clock += PB_TICK_MS;
+        /* Refresh the hardware entropy on every tick. It is folded into the
+         * shuffle seed of each hand, so the deal cannot be replayed from the
+         * published source code. */
+        pb_lobby_set_entropy(&s_lobby, ((uint64_t)esp_random() << 32) | esp_random());
         if (since_wifi >= PB_WIFI_POLL_MS) {
             since_wifi = 0;
             pb_wifi_poll();

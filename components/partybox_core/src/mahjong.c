@@ -411,14 +411,19 @@ void pb_mj_start(pb_mj_t *g, const pb_mj_config_t *cfg, uint64_t seed)
     }
     g->seats = PB_MJ_MAX_PLAYERS;
     g->phase = PB_MJ_PHASE_DINGQUE;
-    g->dealer = 0; /* seat 0 deals every hand; documented in docs/RULES.md */
-    g->current = g->dealer;
     g->winner = 0xFF;
     for (uint8_t s = 0; s < g->seats; s++) {
         g->dingque[s] = 0xFF;
     }
 
     mj_shuffle_wall(g, seed);
+    /* The dealer is drawn from the same seed. A fixed seat would give the same
+     * player the dealer's extra tile, the first discard and the dealer-only
+     * scoring edge on every hand. */
+    pb_rng_t dealer_rng;
+    pb_rng_seed(&dealer_rng, seed ^ 0x9E3779B97F4A7C15ULL);
+    g->dealer = (uint8_t)pb_rng_below(&dealer_rng, g->seats);
+    g->current = g->dealer;
     /* 13 tiles each, then one extra for the dealer. */
     for (uint8_t s = 0; s < g->seats; s++) {
         for (int i = 0; i < PB_MJ_HAND; i++) {
@@ -670,9 +675,11 @@ static bool mj_dingque(pb_mj_t *g, uint8_t seat, uint8_t value, const char **rea
         return false;
     }
     g->dingque[seat] = value;
-    /* Find the next seat that still has to pick. */
+    /* Ask the next seat clockwise from the one that just picked, so the order
+     * follows the (seed drawn) dealer instead of always starting at seat 0. */
     bool done = true;
-    for (uint8_t s = 0; s < g->seats; s++) {
+    for (uint8_t i = 1; i <= g->seats; i++) {
+        uint8_t s = (uint8_t)((seat + i) % g->seats);
         if (g->dingque[s] == 0xFF) {
             g->current = s;
             done = false;
