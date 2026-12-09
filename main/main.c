@@ -19,6 +19,9 @@
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+/* esp_system.h stopped pulling in esp_random() as of IDF v5.0, so the hardware
+ * entropy used for the shuffle seed needs its own include. */
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
