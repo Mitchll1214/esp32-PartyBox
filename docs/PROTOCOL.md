@@ -56,6 +56,7 @@
 | 炸金花 | `look` / `call` / `raise` / `fold` / `compare` | `raise` 的 `value` 为底注倍数，`compare` 的 `value` 为目标座位 |
 | 掼蛋 | `play` / `pass` | `cards` 为牌 ID 数组（允许重复 ID） |
 | 四川麻将 | `dingque` / `discard` / `peng` / `gang` / `hu` / `pass` | `dingque` 的 `value` 为 0..2（万/条/筒），`discard` 的 `cards` 恰好一张 |
+| 牛牛 | `bet` | `value` 为下注档数 1..`maxBet`；庄家不下注，收牌由服务器统一公开 |
 
 ### 3.1 hello
 
@@ -75,10 +76,13 @@
 { "t": "create", "game": "doudizhu", "seats": 3, "stake": 50 }
 ```
 
-- `game` 取 `doudizhu` / `paodekuai` / `zhajinhua` / `guandan` / `mahjong`，
+- `game` 取 `doudizhu` / `paodekuai` / `zhajinhua` / `guandan` / `mahjong` / `niuniu`，
   且必须在大厅 `games[].enabled` 与 `implemented` 都为 `true` 时才可创建。
 - `seats` 超出该游戏范围时回退到默认人数。
-- `stake` 为 0 时使用 `default_stake[0]`。
+- `stake`（底分）省略或为 0 时使用该游戏自己的最低档 `game_stake[game][0]`。
+  底分是**按游戏独立**的：同一数字在不同规则里单位不同（斗地主计「叫分×倍数」、
+  跑得快计「剩余张数」、炸金花是底注、掼蛋按升级级数、麻将按番数、牛牛按牌型倍数），
+  通用默认值会算错分。大厅 `hello.games[].stakes` 返回该游戏的四档可选值。
 - 创建者自动坐 0 号位、成为房主、并处于「已准备」状态。
 - 每人同一时间只能在一个房间里；房间数受 `max_rooms`（1–2）限制。
 
@@ -93,12 +97,15 @@
 ```json
 { "t": "action", "action": "play", "cards": [0, 1, 2] }
 { "t": "action", "action": "pass" }
+{ "t": "action", "action": "bet", "value": 2 }
 ```
 
 - 服务器校验：轮到你、牌在手里、牌型合法、能压过上一手。
 - 拒绝时返回 `error`，`message` 是原因（如 `illegal combo`、`not your turn`、
   `must play when leading`）。
 - 房间流程固定使用自动叫分，因此正常情况下不会出现 `bid`；协议保留该动作。
+- 牛牛只有 `bet` 一个主动作，`value` 取 1..`maxBet`（视图里给出上限）。
+  庄家不下注；最后一家下注完成后服务器统一亮牌并结算，没有单独的「开牌」指令。
 
 ### 3.4 start 与机器人确认
 

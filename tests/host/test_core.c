@@ -23,6 +23,7 @@
 #include "pb/jsonp.h"
 #include "pb/lobby.h"
 #include "pb/mahjong.h"
+#include "pb/niuniu.h"
 #include "pb/paodekuai.h"
 #include "pb/records.h"
 #include "pb/tiles.h"
@@ -119,6 +120,24 @@ static bool is_combo(pb_cards_t set, pb_combo_type_t type, uint8_t main_rank,
 
 /* ------------------------------------------------------------------------- */
 /* cards                                                                     */
+
+/* Five cards from explicit ranks, suits picked in order so a repeated rank
+ * yields distinct cards. Niu Niu scores by exact point value, and the string
+ * helper above builds its ranks from a symbol table whose "10" entry shifts
+ * J/Q/K/A/2 by one slot, which would silently change every hand it spells. */
+static pb_cards_t ranks5(pb_rank_t r0, pb_rank_t r1, pb_rank_t r2, pb_rank_t r3,
+                         pb_rank_t r4)
+{
+    pb_rank_t ranks[5] = {r0, r1, r2, r3, r4};
+    pb_cards_t set = 0;
+    uint8_t used[PB_RANK_COUNT] = {0};
+    for (int i = 0; i < 5; i++) {
+        uint8_t rank = (uint8_t)ranks[i];
+        set |= pb_card_bit((uint8_t)(rank * 4 + (used[rank] % 4)));
+        used[rank]++;
+    }
+    return set;
+}
 
 static void test_cards(void)
 {
@@ -1367,6 +1386,230 @@ static void test_mahjong(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Niu Niu                                                                   */
+
+static void test_niuniu(void)
+{
+    CASE("nn hand evaluation");
+    pb_nn_hand_t h;
+    /* Niu Niu needs exact ranks, which the `cards()` helper cannot express:
+     * it spends two characters on "10", so J/Q/K/A/2 would shift by one. */
+    /* 牛牛: three tens plus a seven and a three. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_10, PB_RANK_7, PB_RANK_3), &h));
+    CHECK_EQ(h.type, PB_NN_BULL_BULL);
+    CHECK_EQ(h.bull, 0);
+
+    /* 牛七: 10 + 8 + 2 = 20, the remaining 7 + K = 17 -> 7. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_10, PB_RANK_8, PB_RANK_2, PB_RANK_7, PB_RANK_K), &h));
+    CHECK_EQ(h.type, PB_NN_BULL_7);
+
+    /* 无牛: no three of {4,4,4,3,7} add up to a multiple of ten. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_4, PB_RANK_4, PB_RANK_4, PB_RANK_3, PB_RANK_7), &h));
+    CHECK_EQ(h.type, PB_NN_NONE);
+
+    /* 五花牛: all five are 10/J/Q/K. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_J, PB_RANK_10, PB_RANK_10), &h));
+    CHECK_EQ(h.type, PB_NN_FIVE_FLOWER);
+
+    /* 四花牛: exactly four of them are 10/J/Q/K. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_J, PB_RANK_10, PB_RANK_2), &h));
+    CHECK_EQ(h.type, PB_NN_FOUR_FLOWER);
+
+    /* 炸弹 beats the flower hands. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_7, PB_RANK_7, PB_RANK_7, PB_RANK_7, PB_RANK_9), &h));
+    CHECK_EQ(h.type, PB_NN_BOMB);
+
+    /* 五小牛: every card below five and the hand at most ten in total. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_A, PB_RANK_A, PB_RANK_A, PB_RANK_3, PB_RANK_3), &h));
+    CHECK_EQ(h.type, PB_NN_FIVE_SMALL);
+
+    /* The same shape with a total above ten is an ordinary hand. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_4, PB_RANK_4, PB_RANK_4, PB_RANK_3, PB_RANK_3), &h));
+    CHECK(h.type != PB_NN_FIVE_SMALL);
+
+    /* Ordering: 五小牛 > 炸弹 > 五花牛 > 四花牛 > 牛牛 > 无牛. */
+    pb_nn_hand_t small, bomb, flower, four, bull, none;
+    pb_nn_eval(ranks5(PB_RANK_A, PB_RANK_A, PB_RANK_A, PB_RANK_3, PB_RANK_3), &small);
+    pb_nn_eval(ranks5(PB_RANK_7, PB_RANK_7, PB_RANK_7, PB_RANK_7, PB_RANK_9), &bomb);
+    pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_J, PB_RANK_10, PB_RANK_10), &flower);
+    pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_J, PB_RANK_10, PB_RANK_2), &four);
+    pb_nn_eval(ranks5(PB_RANK_K, PB_RANK_Q, PB_RANK_10, PB_RANK_7, PB_RANK_3), &bull);
+    pb_nn_eval(ranks5(PB_RANK_4, PB_RANK_4, PB_RANK_4, PB_RANK_3, PB_RANK_7), &none);
+    CHECK(pb_nn_compare(&small, &bomb) > 0);
+    CHECK(pb_nn_compare(&bomb, &flower) > 0);
+    CHECK(pb_nn_compare(&flower, &four) > 0);
+    CHECK(pb_nn_compare(&four, &bull) > 0);
+    CHECK(pb_nn_compare(&bull, &none) > 0);
+    CHECK(pb_nn_compare(&none, &bull) < 0);
+    CHECK_EQ(pb_nn_compare(&bull, &bull), 0);
+
+    /* A counts one, not eleven, and there are no straights in Niu Niu: this
+     * hand totals 20 but no three of its cards reach a multiple of ten, so it
+     * has no bull at all. */
+    CHECK(pb_nn_eval(ranks5(PB_RANK_A, PB_RANK_2, PB_RANK_3, PB_RANK_4, PB_RANK_J), &h));
+    CHECK_EQ(h.type, PB_NN_NONE);
+
+    /* Multipliers grow with the hand type. */
+    CHECK(pb_nn_multiplier(PB_NN_NONE) < pb_nn_multiplier(PB_NN_BULL_BULL));
+    CHECK(pb_nn_multiplier(PB_NN_BULL_BULL) < pb_nn_multiplier(PB_NN_FIVE_SMALL));
+
+    /* Jokers and wrong card counts are refused. */
+    CHECK(!pb_nn_eval(cards("10 10 10 10 SJ"), &h));
+    CHECK(!pb_nn_eval(cards("10 10 10 10"), &h));
+}
+
+static void test_niuniu_round(void)
+{
+    CASE("nn deal and betting");
+    pb_nn_config_t cfg;
+    pb_nn_config_default(&cfg, 4);
+    cfg.base_score = 1;
+    static pb_nn_t g;
+    pb_nn_start(&g, &cfg, 4242);
+    CHECK_EQ(g.seats, 4);
+    CHECK_EQ(g.phase, PB_NN_PHASE_BETTING);
+    CHECK(g.banker < 4);
+    CHECK_EQ(g.bet[g.banker], 1);
+    /* Everybody holds exactly five distinct cards. */
+    for (uint8_t s = 0; s < 4; s++) {
+        CHECK_EQ(pb_cards_count(g.hands[s]), PB_NN_HAND);
+        CHECK_EQ(pb_nn_cards_left(&g, s), PB_NN_HAND);
+    }
+    for (uint8_t a = 0; a < 4; a++) {
+        for (uint8_t b = (uint8_t)(a + 1); b < 4; b++) {
+            CHECK(!pb_cards_intersects(g.hands[a], g.hands[b]));
+        }
+    }
+    /* The same seed deals the same hand and picks the same dealer. */
+    pb_nn_t g2;
+    pb_nn_start(&g2, &cfg, 4242);
+    CHECK_EQ(g.banker, g2.banker);
+    for (uint8_t s = 0; s < 4; s++) {
+        CHECK_EQ(g.hands[s], g2.hands[s]);
+    }
+
+    CASE("nn nobody else may act for the current seat");
+    const char *reason = NULL;
+    uint8_t first = g.current;
+    CHECK(first != g.banker);
+    CHECK(pb_nn_is_turn(&g, first));
+    for (uint8_t s = 0; s < 4; s++) {
+        if (s != first) {
+            CHECK(!pb_nn_is_turn(&g, s));
+        }
+    }
+    /* The dealer cannot bet. */
+    CHECK(!pb_nn_is_turn(&g, g.banker));
+
+    CASE("nn bet range is enforced");
+    pb_nn_action_t a = {.type = PB_NN_ACTION_BET, .value = 0};
+    CHECK(!pb_nn_action(&g, first, &a, &reason));
+    a.value = (uint8_t)(g.cfg.max_bet_units + 1);
+    CHECK(!pb_nn_action(&g, first, &a, &reason));
+    CHECK(strcmp(reason, "bet out of range") == 0);
+    a.value = 2;
+    CHECK(pb_nn_action(&g, first, &a, &reason));
+    CHECK_EQ(g.bet[first], 2);
+    CHECK_EQ(g.current != first, true);
+
+    CASE("nn full round settles to zero");
+    /* Finish the remaining bets and check the arithmetic. */
+    int guard = 0;
+    while (!g.finished && guard++ < 16) {
+        pb_nn_action_t rest = {.type = PB_NN_ACTION_BET, .value = 1};
+        if (!pb_nn_action(&g, g.current, &rest, &reason)) {
+            break;
+        }
+    }
+    CHECK(g.finished);
+    CHECK_EQ(g.phase, PB_NN_PHASE_OVER);
+    CHECK_EQ(pb_game_current_seat(NULL), 0xFF);
+    int32_t sum = 0;
+    for (uint8_t s = 0; s < 4; s++) {
+        sum += g.score_delta[s];
+    }
+    CHECK_EQ(sum, 0);
+    /* The dealer's result is exactly the negative of the three 闲家 combined. */
+    int32_t players_sum = 0;
+    for (uint8_t s = 0; s < 4; s++) {
+        if (s == g.banker) {
+            continue;
+        }
+        /* A unit bet means nobody can end up flat against the dealer. */
+        CHECK(g.score_delta[s] != 0);
+        players_sum += g.score_delta[s];
+    }
+    CHECK_EQ(g.score_delta[g.banker], -players_sum);
+}
+
+static void test_niuniu_adapter(void)
+{
+    CASE("nn adapter");
+    pb_game_t game;
+    pb_round_rules_t rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.game = PB_GAME_NIUNIU;
+    rules.seats = 4;
+    rules.stake = 2;
+    CHECK(pb_game_available(PB_GAME_NIUNIU));
+    CHECK_EQ(pb_game_default_seats(PB_GAME_NIUNIU), 4);
+    uint8_t mn, mx;
+    pb_game_seat_range(PB_GAME_NIUNIU, &mn, &mx);
+    CHECK_EQ(mn, 2);
+    CHECK_EQ(mx, 6);
+    CHECK(pb_game_start(&game, &rules, 99));
+    CHECK_EQ(game.stake, 2);
+    CHECK_EQ(game.u.nn.cfg.base_score, 2);
+    CHECK(!pb_game_over(&game));
+
+    /* A private view shows the own hand but hides the others until settle. */
+    static char buf[8192];
+    pb_json_t j;
+    pb_cards_t hand = 0;
+    uint8_t me = pb_game_current_seat(&game);
+    CHECK(me < 4);
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, me, &j, &hand);
+    CHECK(strstr(buf, "\"game\":\"niuniu\"") != NULL);
+    CHECK(strstr(buf, "\"phase\":\"betting\"") != NULL);
+    CHECK(strstr(buf, "\"banker\":") != NULL);
+    CHECK(strstr(buf, "\"hand\":[") != NULL);
+    CHECK_EQ(pb_cards_count(hand), PB_NN_HAND);
+    CHECK(strstr(buf, "\"yourTurn\":true") != NULL);
+    CHECK(strstr(buf, "\"multiplier\":") != NULL);
+
+    /* Another seat cannot bet for the current one, and unknown verbs fail. */
+    uint8_t other = (me == 0) ? 1 : 0;
+    const char *reason = NULL;
+    CHECK(!pb_game_action(&game, other, "bet", 0, NULL, 1, &reason));
+    CHECK(!pb_game_action(&game, me, "play", 0, NULL, 0, &reason));
+    CHECK(pb_game_action(&game, me, "bet", 0, NULL, 1, &reason));
+
+    /* Drive the rest through the bot and settle. */
+    int guard = 0;
+    while (!pb_game_over(&game) && guard++ < 32) {
+        uint8_t s = pb_game_current_seat(&game);
+        if (s == 0xFF) {
+            break;
+        }
+        if (!pb_game_bot_action(&game, s, &reason)) {
+            break;
+        }
+    }
+    CHECK(pb_game_over(&game));
+    int32_t sum = 0;
+    for (uint8_t s = 0; s < 4; s++) {
+        sum += pb_game_score(&game, s);
+    }
+    CHECK_EQ(sum, 0);
+
+    /* Once settled every hand is public. */
+    pb_json_init(&j, buf, sizeof(buf));
+    pb_game_view(&game, 0, &j, &hand);
+    CHECK(strstr(buf, "\"phase\":\"over\"") != NULL);
+}
+
+/* ------------------------------------------------------------------------- */
 /* json & config                                                             */
 
 static void test_json(void)
@@ -1409,15 +1652,34 @@ static void test_json(void)
     pb_config_t cfg;
     pb_config_defaults(&cfg);
     CHECK(pb_config_validate(&cfg) == false);
-    char out[1024];
+    char out[2048];
     size_t n = pb_config_to_json(&cfg, out, sizeof(out));
     CHECK(n > 10);
+    /* The device keeps the full form in NVS and serves the public form over
+     * HTTP; both use 2048 byte buffers. The per game stake tables made the
+     * document considerably bigger, so pin the headroom here rather than
+     * discovering an overflow on the board. */
+    CHECK(n < 1600);
+    char full_doc[2048];
+    size_t nf = pb_config_to_json_full(&cfg, full_doc, sizeof(full_doc));
+    CHECK(nf > n);
+    CHECK(nf < 2048);
+    {
+        static pb_jsonp_pool_t cpool;
+        pb_jsonp_value_t *croot = pb_jsonp_parse(&cpool, full_doc);
+        CHECK(croot != NULL);
+    }
     pb_config_t back;
     pb_config_defaults(&back);
     back.max_rooms = 1;
     CHECK(pb_config_from_json(&back, out));
     CHECK_EQ(back.max_rooms, cfg.max_rooms);
-    CHECK_EQ(back.default_stake[2], cfg.default_stake[2]);
+    CHECK_EQ(back.game_stake[PB_GAME_DOUDIZHU][2], cfg.game_stake[PB_GAME_DOUDIZHU][2]);
+    CHECK_EQ(back.game_stake[PB_GAME_GUANDAN][3], cfg.game_stake[PB_GAME_GUANDAN][3]);
+    CHECK_EQ(pb_config_stake(&cfg, PB_GAME_DOUDIZHU, 0), 1);
+    CHECK_EQ(pb_config_stake(&cfg, PB_GAME_ZHAJINHUA, 0), 5);
+    CHECK_EQ(pb_config_stake(&cfg, PB_GAME_GUANDAN, 3), 50);
+    CHECK_EQ(pb_config_stake(&cfg, PB_GAME_COUNT, 0), 0);
     CHECK(back.game_enabled[PB_GAME_DOUDIZHU]);
     /* every implemented game is on by default */
     CHECK(back.game_enabled[PB_GAME_MAHJONG]);
@@ -1432,6 +1694,21 @@ static void test_json(void)
     CHECK_EQ(c2.max_rooms, 2);
     CHECK_EQ(c2.turn_seconds, 10);
     CHECK(strcmp(c2.wifi_ssid, "lab") == 0);
+
+    CASE("config stake is capped");
+    /* A hand-made POST can carry any number the JSON parser accepts. Dou Dizhu
+     * multiplies the stake by the bid and the bomb/spring multiplier, so an
+     * unbounded value would overflow the int32 settlement maths. */
+    pb_config_t c3;
+    pb_config_defaults(&c3);
+    c3.game_stake[PB_GAME_DOUDIZHU][3] = 60000;
+    c3.game_stake[PB_GAME_MAHJONG][0] = PB_STAKE_MAX + 1;
+    CHECK(pb_config_validate(&c3));
+    CHECK_EQ(c3.game_stake[PB_GAME_DOUDIZHU][3], PB_STAKE_MAX);
+    CHECK_EQ(c3.game_stake[PB_GAME_MAHJONG][0], PB_STAKE_MAX);
+    /* Already-legal stakes are left alone and do not report a change. */
+    CHECK(pb_config_validate(&c3) == false);
+    CHECK_EQ(c3.game_stake[PB_GAME_DOUDIZHU][3], PB_STAKE_MAX);
 
     CASE("config password is not echoed");
     cfg.wifi_password[0] = 'x';
@@ -1547,6 +1824,75 @@ static void test_records(void)
     CHECK_EQ(entries[0].total_score, 30);
     CHECK_EQ(entries[0].wins, 3);
     CHECK_EQ(entries[1].total_score, -30);
+
+    CASE("clear one player");
+    pb_records_t cl;
+    pb_records_init(&cl);
+    for (int i = 0; i < 4; i++) {
+        pb_record_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.player_count = 4;
+        rec.winner_seat = 3; /* carol wins from the last seat */
+        for (int p = 0; p < 4; p++) {
+            static const char *names[4] = {"alice", "bob", "carol", "dave"};
+            snprintf(rec.players[p].name, PB_RECORD_NAME, "%s", names[p]);
+            rec.players[p].score = (int32_t)(p * 10 - 15); /* -15,-5,5,15 */
+            rec.players[p].place = (uint8_t)(4 - p);
+        }
+        pb_records_add(&cl, &rec);
+    }
+    /* Clearing alice touches every match but must leave bob/carol/dave totals
+     * exactly as they were. */
+    CHECK_EQ(pb_records_clear_player(&cl, "alice"), 4);
+    pb_record_t *after = NULL;
+    CHECK_EQ(pb_records_latest(&cl, &after, 1), 1);
+    CHECK_EQ(after->player_count, 3);
+    CHECK_EQ(after->winner_seat, 2); /* dave moved from seat 3 to seat 2 */
+    CHECK(strcmp(after->players[2].name, "dave") == 0);
+    CHECK_EQ(after->players[0].name[0], 'b'); /* order preserved, bob first */
+    CHECK_EQ(after->players[0].score, -5);
+    CHECK_EQ(after->players[0].place, 3);     /* lowest score, last place */
+    CHECK_EQ(after->players[2].score, 15);
+    CHECK_EQ(after->players[2].place, 1);     /* highest score, winner's place */
+    pb_leaderboard_entry_t lb2[8];
+    int n3 = pb_leaderboard_build(&cl, lb2, 8, 50);
+    CHECK_EQ(n3, 3);
+    for (int i = 0; i < n3; i++) {
+        CHECK(strcmp(lb2[i].name, "alice") != 0);
+        if (strcmp(lb2[i].name, "carol") == 0) {
+            CHECK_EQ(lb2[i].total_score, 20);
+        } else if (strcmp(lb2[i].name, "dave") == 0) {
+            CHECK_EQ(lb2[i].total_score, 60);
+        } else if (strcmp(lb2[i].name, "bob") == 0) {
+            CHECK_EQ(lb2[i].total_score, -20);
+        }
+    }
+
+    CASE("clear player drops one-seat match");
+    /* A two-seat match whose other player is cleared leaves a single seat, and
+     * that is no result at all: the record goes away. */
+    pb_records_t c1;
+    pb_records_init(&c1);
+    pb_record_t pair;
+    memset(&pair, 0, sizeof(pair));
+    pair.player_count = 2;
+    snprintf(pair.players[0].name, PB_RECORD_NAME, "alice");
+    pair.players[0].score = 10;
+    pair.players[0].place = 1;
+    snprintf(pair.players[1].name, PB_RECORD_NAME, "bob");
+    pair.players[1].score = -10;
+    pair.players[1].place = 2;
+    pb_records_add(&c1, &pair);
+    CHECK_EQ(pb_records_clear_player(&c1, "alice"), 1);
+    CHECK_EQ(pb_records_count(&c1), 0);
+
+    CASE("clear unknown player changes nothing");
+    CHECK_EQ(pb_records_clear_player(&cl, "nobody"), 0);
+    CHECK_EQ(pb_records_count(&cl), 4);
+
+    CASE("clear all records");
+    CHECK_EQ(pb_records_clear_player(&cl, ""), 4);
+    CHECK_EQ(pb_records_count(&cl), 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1831,6 +2177,12 @@ int main(void)
     test_guandan();
     fprintf(stderr, "== test_mahjong\n");
     test_mahjong();
+    fprintf(stderr, "== test_niuniu\n");
+    test_niuniu();
+    fprintf(stderr, "== test_niuniu_round\n");
+    test_niuniu_round();
+    fprintf(stderr, "== test_niuniu_adapter\n");
+    test_niuniu_adapter();
     fprintf(stderr, "== test_json\n");
     test_json();
     fprintf(stderr, "== test_records\n");

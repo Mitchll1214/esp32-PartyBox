@@ -207,3 +207,101 @@ int pb_leaderboard_build(const pb_records_t *r, pb_leaderboard_entry_t *out, int
     }
     return n;
 }
+
+/* --------------------------------------------------------------------------
+ * Clearing one player's history
+ * -------------------------------------------------------------------------- */
+
+static int record_find_player(const pb_record_t *rec, const char *name)
+{
+    for (int p = 0; p < rec->player_count; p++) {
+        if (strcmp(rec->players[p].name, name) == 0) {
+            return p;
+        }
+    }
+    return -1;
+}
+
+/* Remove seat `idx` from the record and recompute places / winner.
+ *
+ * Seat order is preserved: `winner_seat` and the record JSON both address
+ * players by seat, so re-sorting would silently point the winner at somebody
+ * else. Only `place` is re-derived from the scores that are left, highest
+ * first. The removed player's opponents keep exactly what they earned, so the
+ * record no longer sums to zero — the leaderboard is a per-player sum, not a
+ * ledger, and clearing one player must never move somebody else's total. */
+static void record_drop_player(pb_record_t *rec, int idx)
+{
+    bool dropped_winner = (int)rec->winner_seat == idx;
+    for (int p = idx; p + 1 < (int)rec->player_count; p++) {
+        rec->players[p] = rec->players[p + 1];
+    }
+    if (rec->player_count > 0) {
+        rec->player_count--;
+        memset(&rec->players[rec->player_count], 0, sizeof(rec->players[0]));
+    }
+    if ((int)rec->winner_seat > idx) {
+        rec->winner_seat--; /* the same player, one seat lower */
+    }
+
+    /* Places: rank by score, highest first. Ties keep seat order (stable). */
+    for (int p = 0; p < (int)rec->player_count; p++) {
+        uint8_t place = 1;
+        for (int q = 0; q < (int)rec->player_count; q++) {
+            if (q == p) {
+                continue;
+            }
+            if (rec->players[q].score > rec->players[p].score ||
+                (rec->players[q].score == rec->players[p].score && q < p)) {
+                place++;
+            }
+        }
+        rec->players[p].place = place;
+    }
+
+    if (dropped_winner || (int)rec->winner_seat >= (int)rec->player_count) {
+        /* The cleared player was the winner: the best remaining score takes
+         * the win, so the record still names a winner among the seats it has. */
+        int best = 0;
+        for (int p = 1; p < (int)rec->player_count; p++) {
+            if (rec->players[p].score > rec->players[best].score) {
+                best = p;
+            }
+        }
+        rec->winner_seat = rec->player_count > 0 ? (uint8_t)best : 0;
+    }
+}
+
+int pb_records_clear_player(pb_records_t *r, const char *name)
+{
+    if (!r) {
+        return 0;
+    }
+    if (!name || name[0] == '\0') {
+        int n = r->count;
+        r->count = 0;
+        r->head = 0;
+        return n;
+    }
+    /* Compact in place: the write cursor never passes the read cursor, so no
+     * unread record is overwritten and no scratch buffer is needed. */
+    uint16_t write = 0;
+    int touched = 0;
+    for (uint16_t i = 0; i < r->count; i++) {
+        pb_record_t *rec = &r->items[(r->head + i) % PB_RECORD_CAPACITY];
+        int hit = record_find_player(rec, name);
+        if (hit >= 0) {
+            touched++;
+            record_drop_player(rec, hit);
+            if (rec->player_count < 2) {
+                continue; /* nothing left worth keeping */
+            }
+        }
+        if (write != i) {
+            r->items[(r->head + write) % PB_RECORD_CAPACITY] = *rec;
+        }
+        write++;
+    }
+    r->count = write;
+    return touched;
+}

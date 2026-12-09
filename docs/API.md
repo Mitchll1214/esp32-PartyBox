@@ -17,10 +17,10 @@ X-Admin-Token: my-secret
 ```
 
 需要鉴权的端点：`/api/config`（GET/POST）、`/api/wifi/scan`、
-`/api/restart`、`/api/factory-reset`、`/api/ota`。
+`/api/restart`、`/api/factory-reset`、`/api/ota`、`/api/records/clear`。
 
 公开端点（游戏本身要用）：`/api/status`、`/api/rooms`、`/api/records`、
-`/api/leaderboard` 以及静态页面。
+`/api/records/names`、`/api/leaderboard` 以及静态页面。
 
 ## 2. 端点一览
 
@@ -31,6 +31,8 @@ X-Admin-Token: my-secret
 | POST | `/api/config` | 需要 | 保存配置（部分字段） |
 | GET | `/api/rooms` | — | 当前房间列表 |
 | GET | `/api/records?limit=N` | — | 最近战绩，`N` 1–96，默认 20 |
+| GET | `/api/records/names` | — | 仍有战绩的玩家名（后台选择器用，最多 24 个） |
+| POST | `/api/records/clear` | 需要 | 清空指定玩家或全部战绩 |
 | GET | `/api/leaderboard` | — | 排行榜（最近 50 条，前 10 名） |
 | GET | `/api/wifi/scan` | 需要 | 扫描 2.4 GHz 网络 |
 | POST | `/api/restart` | 需要 | 重启设备 |
@@ -222,6 +224,46 @@ X-Admin-Token: my-secret
   前端会显示成相对/异常时间，这是已知限制。
 - `rounds` 是该记录所属房间已打的手数（结算时快照）。
 - 记录只保留最近 96 条（内存环形缓冲 + SPIFFS 文件压缩）。
+
+### 7.1 GET /api/records/names
+
+返回**仍有战绩**的真人玩家名，供后台「战绩管理」的下拉框使用，
+最多 24 个（按最近出现顺序）：
+
+```json
+{ "ok": true, "names": ["小明", "阿强", "老王"] }
+```
+
+机器人不计入列表。名字直接取自战绩记录，所以运营者没法手输入一个
+不存在的名字去「清空」而悄悄什么都没清掉。
+
+### 7.2 POST /api/records/clear
+
+把一个玩家或全部战绩还原成默认值。**需要管理员令牌**。
+
+```json
+{ "name": "小明" }   // 清掉该玩家参与的所有记录
+{ "name": "" }       // 清空全部战绩
+```
+
+```json
+{
+  "ok": true,
+  "name": "小明",
+  "cleared": 3,
+  "persisted": true,
+  "message": "已清除「小明」的 3 条战绩"
+}
+```
+
+- `cleared` 是被改动的**记录条数**（不是玩家条数）；`0` 表示没有该玩家的记录，
+  此时 `message` 为「没有找到该玩家的战绩」，不算错误。
+- 一个 3 人局里只删掉其中一名玩家后，记录仍然保留给另外两人（他们各自的分不变），
+  只有当记录里一个真人都剩不下时才整条丢弃。
+- 排行榜按昵称聚合，所以该玩家会从排行榜消失，**其他玩家的累计分不受影响**；
+  房间内的实时座位分数不会被改动（那是进行中的牌局状态，不是历史战绩）。
+- `persisted` 表示 SPIFFS 文件是否重写成功；`false` 时内存里已生效，
+  但设备重启后旧文件可能被重新读回。
 
 ## 8. GET /api/leaderboard
 

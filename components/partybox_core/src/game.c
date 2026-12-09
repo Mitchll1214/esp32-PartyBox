@@ -13,6 +13,7 @@ bool pb_game_available(pb_game_id_t id)
     case PB_GAME_ZHAJINHUA:
     case PB_GAME_GUANDAN:
     case PB_GAME_MAHJONG:
+    case PB_GAME_NIUNIU:
         return true;
     default:
         return false;
@@ -31,6 +32,8 @@ uint8_t pb_game_default_seats(pb_game_id_t id)
     case PB_GAME_GUANDAN:
         return 4;
     case PB_GAME_MAHJONG:
+        return 4;
+    case PB_GAME_NIUNIU:
         return 4;
     default:
         return 0;
@@ -57,6 +60,10 @@ void pb_game_seat_range(pb_game_id_t id, uint8_t *min_seats, uint8_t *max_seats)
         break;
     case PB_GAME_MAHJONG:
         mn = mx = 4;
+        break;
+    case PB_GAME_NIUNIU:
+        mn = 2;
+        mx = 6;
         break;
     default:
         break;
@@ -128,6 +135,13 @@ bool pb_game_start(pb_game_t *g, const pb_round_rules_t *rules, uint64_t seed)
         pb_gd_start(&g->u.gd, &cfg, seed);
         return true;
     }
+    if (rules->game == PB_GAME_NIUNIU) {
+        pb_nn_config_t cfg;
+        pb_nn_config_default(&cfg, seats);
+        cfg.base_score = g->stake;
+        pb_nn_start(&g->u.nn, &cfg, seed);
+        return true;
+    }
     return false;
 }
 
@@ -165,6 +179,11 @@ static void build_bot_view(const pb_game_t *g, uint8_t seat, pb_bot_view_t *view
         view->hand_cards = pb_mj_cards_left(&g->u.mj, seat);
         for (uint8_t s = 0; s < g->seats; s++) {
             view->opponent_cards[s] = pb_mj_cards_left(&g->u.mj, s);
+        }
+    } else if (g->kind == PB_GAME_NIUNIU) {
+        view->hand_cards = pb_nn_cards_left(&g->u.nn, seat);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            view->opponent_cards[s] = pb_nn_cards_left(&g->u.nn, s);
         }
     }
 }
@@ -281,6 +300,34 @@ bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
 
     if (g->kind == PB_GAME_MAHJONG) {
         return pb_mj_bot_action(&g->u.mj, seat, reason);
+    }
+
+    if (g->kind == PB_GAME_NIUNIU) {
+        pb_nn_t *nn = &g->u.nn;
+        if (!pb_nn_is_turn(nn, seat)) {
+            if (reason) {
+                *reason = "not your turn";
+            }
+            return false;
+        }
+        /* The robot bets more units the better its own hand looks. It sees its
+         * own cards only, exactly like a human at the table. */
+        const pb_nn_hand_t *hand = &nn->eval[seat];
+        uint8_t units = 1;
+        if (hand->type >= PB_NN_BULL_BULL) {
+            units = nn->cfg.max_bet_units;
+        } else if (hand->type >= PB_NN_BULL_7) {
+            units = (uint8_t)((nn->cfg.max_bet_units + 1) / 2);
+        } else if (hand->type == PB_NN_NONE) {
+            units = 1;
+        } else {
+            units = 2;
+        }
+        if (units < 1) {
+            units = 1;
+        }
+        pb_nn_action_t a = {.type = PB_NN_ACTION_BET, .value = units};
+        return pb_nn_action(nn, seat, &a, reason);
     }
 
     if (g->kind == PB_GAME_GUANDAN) {
@@ -428,6 +475,16 @@ bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t car
          * through so "discard" can carry the chosen tile. */
         return pb_mj_action(&g->u.mj, seat, type, tiles, value, reason);
     }
+    if (g->kind == PB_GAME_NIUNIU) {
+        if (strcmp(type, "bet") != 0) {
+            if (reason) {
+                *reason = "unknown action";
+            }
+            return false;
+        }
+        pb_nn_action_t a = {.type = PB_NN_ACTION_BET, .value = value};
+        return pb_nn_action(&g->u.nn, seat, &a, reason);
+    }
     if (reason) {
         *reason = "game not implemented";
     }
@@ -453,6 +510,9 @@ bool pb_game_is_turn(const pb_game_t *g, uint8_t seat)
     }
     if (g->kind == PB_GAME_MAHJONG) {
         return pb_mj_is_turn(&g->u.mj, seat);
+    }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return pb_nn_is_turn(&g->u.nn, seat);
     }
     return false;
 }
@@ -481,6 +541,9 @@ uint8_t pb_game_current_seat(const pb_game_t *g)
         }
         return m->pending != PB_MJ_PEND_NONE ? m->pending_seat : m->current;
     }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return g->u.nn.finished ? 0xFF : g->u.nn.current;
+    }
     return 0xFF;
 }
 
@@ -503,6 +566,9 @@ bool pb_game_over(const pb_game_t *g)
     }
     if (g->kind == PB_GAME_MAHJONG) {
         return g->u.mj.finished;
+    }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return g->u.nn.finished;
     }
     return false;
 }
@@ -527,6 +593,9 @@ int32_t pb_game_score(const pb_game_t *g, uint8_t seat)
     if (g->kind == PB_GAME_MAHJONG) {
         return g->u.mj.score_delta[seat];
     }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return g->u.nn.score_delta[seat];
+    }
     return 0;
 }
 
@@ -550,6 +619,9 @@ uint8_t pb_game_winner(const pb_game_t *g)
     if (g->kind == PB_GAME_MAHJONG) {
         return g->u.mj.winner;
     }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return g->u.nn.winner;
+    }
     return 0xFF;
 }
 
@@ -572,6 +644,9 @@ uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat)
     }
     if (g->kind == PB_GAME_MAHJONG) {
         return pb_mj_cards_left(&g->u.mj, seat);
+    }
+    if (g->kind == PB_GAME_NIUNIU) {
+        return pb_nn_cards_left(&g->u.nn, seat);
     }
     return 0;
 }
@@ -943,6 +1018,83 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
             pb_json_int(out, m->pending_from);
             pb_json_key(out, "seat");
             pb_json_int(out, m->pending_seat);
+            pb_json_obj_close(out);
+        }
+        pb_json_key(out, "yourTurn");
+        pb_json_bool(out, pb_game_is_turn(g, seat));
+        pb_json_key(out, "currentSeat");
+        pb_json_int(out, pb_game_current_seat(g));
+        pb_json_key(out, "over");
+        pb_json_bool(out, pb_game_over(g));
+        pb_json_obj_close(out);
+        return;
+    }
+
+    if (g->kind == PB_GAME_NIUNIU) {
+        const pb_nn_t *nn = &g->u.nn;
+        pb_json_key(out, "phase");
+        pb_json_str(out, nn->finished ? "over" : "betting");
+        pb_json_key(out, "banker");
+        pb_json_int(out, nn->banker);
+        pb_json_key(out, "maxBet");
+        pb_json_int(out, nn->cfg.max_bet_units);
+        pb_json_key(out, "bet");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, nn->bet[s]);
+        }
+        pb_json_arr_close(out);
+        /* The dealer's cards only go public once the round settled; every other
+         * seat sees just its own hand and the table sees how many cards each
+         * seat still holds. */
+        pb_json_key(out, "cardsLeft");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_int(out, pb_nn_cards_left(nn, s));
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "hands");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            const bool visible = nn->finished || s == seat;
+            if (!visible) {
+                pb_json_null(out);
+                continue;
+            }
+            pb_json_obj_open(out);
+            pb_json_key(out, "type");
+            pb_json_str(out, pb_nn_type_name(nn->eval[s].type));
+            pb_json_key(out, "multiplier");
+            pb_json_int(out, pb_nn_multiplier(nn->eval[s].type));
+            pb_json_key(out, "bull");
+            pb_json_int(out, nn->eval[s].bull);
+            emit_cards(out, "cards", nn->hands[s]);
+            pb_json_obj_close(out);
+        }
+        pb_json_arr_close(out);
+        if (seat < g->seats) {
+            if (hand) {
+                *hand = nn->hands[seat];
+            }
+            /* A Niu Niu seat always sees its own five cards; the reveal only
+             * matters for the other seats, which stay null until settle. */
+            emit_cards(out, "hand", nn->hands[seat]);
+            pb_json_key(out, "handType");
+            pb_json_str(out, pb_nn_type_name(nn->eval[seat].type));
+        }
+        pb_json_key(out, "lastCompare");
+        if (nn->last_winner == 0xFF) {
+            pb_json_null(out);
+        } else {
+            pb_json_obj_open(out);
+            pb_json_key(out, "winner");
+            pb_json_int(out, nn->last_winner);
+            pb_json_key(out, "loser");
+            if (nn->last_loser == 0xFF) {
+                pb_json_null(out);
+            } else {
+                pb_json_int(out, nn->last_loser);
+            }
             pb_json_obj_close(out);
         }
         pb_json_key(out, "yourTurn");

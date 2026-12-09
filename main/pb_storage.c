@@ -99,8 +99,9 @@ bool pb_storage_save_config(const pb_config_t *cfg)
         return false;
     }
     /* Full form: the NVS copy must keep the Wi-Fi password and the admin token,
-     * which the public JSON view deliberately omits. */
-    char buf[1024];
+     * which the public JSON view deliberately omits. Sized for the per game
+     * stake tables (six games x four levels) on top of the scalar fields. */
+    char buf[2048];
     size_t n = pb_config_to_json_full(cfg, buf, sizeof(buf));
     if (n == 0 || n >= sizeof(buf)) {
         ESP_LOGE(TAG, "config too large to persist (%u bytes)", (unsigned)n);
@@ -248,6 +249,47 @@ int pb_storage_load_records(pb_records_t *recs)
     fclose(f);
     ESP_LOGI(TAG, "loaded %d records", loaded);
     return loaded;
+}
+
+bool pb_storage_rewrite_records(const pb_records_t *recs)
+{
+    if (!s_spiffs_ok || !recs) {
+        return false;
+    }
+    FILE *out = fopen("/spiffs/records.tmp", "w");
+    if (!out) {
+        ESP_LOGE(TAG, "cannot open record temp file for rewrite");
+        return false;
+    }
+    char line[768];
+    bool ok = true;
+    for (int i = 0; i < recs->count; i++) {
+        const pb_record_t *rec = &recs->items[(recs->head + i) % PB_RECORD_CAPACITY];
+        size_t n = pb_record_to_line(rec, line, sizeof(line));
+        if (n == 0 || n + 2 >= sizeof(line)) {
+            continue;
+        }
+        if (fwrite(line, 1, n, out) != n || fputc('\n', out) == EOF) {
+            ok = false;
+            break;
+        }
+    }
+    if (fclose(out) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        ESP_LOGE(TAG, "record rewrite failed, keeping the old file");
+        remove("/spiffs/records.tmp");
+        return false;
+    }
+    /* Rename over the live file: readers see either the old or the new one. */
+    remove(PB_RECORDS_PATH);
+    if (rename("/spiffs/records.tmp", PB_RECORDS_PATH) != 0) {
+        ESP_LOGE(TAG, "record rewrite rename failed");
+        return false;
+    }
+    ESP_LOGI(TAG, "record file rewritten (%d lines)", (int)recs->count);
+    return true;
 }
 
 void pb_storage_clear_all(void)

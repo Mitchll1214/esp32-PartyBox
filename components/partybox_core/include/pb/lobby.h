@@ -242,6 +242,18 @@ void pb_lobby_stats_json(const pb_lobby_t *l, char *out, size_t cap);
 /* Leaderboard (top `max` players over the newest `window` records). */
 void pb_lobby_leaderboard_json(const pb_lobby_t *l, char *out, size_t cap, int max, int window);
 
+/* Reset one player's history to its default: every stored record loses that
+ * seat, so the player no longer shows up on the leaderboard or in the history.
+ * An empty `name` wipes the whole record ring. The device layer must persist the
+ * ring afterwards (see pb_storage_rewrite_records). Returns the number of
+ * records dropped or rewritten. */
+int pb_lobby_clear_player_records(pb_lobby_t *l, const char *name);
+
+/* Distinct human names that still appear in the stored records, as a JSON
+ * array of strings (newest match first). Used by the management page to offer
+ * a picker instead of free text. */
+void pb_lobby_record_names_json(const pb_lobby_t *l, char *out, size_t cap, int max);
+
 #ifdef __cplusplus
 }
 #endif

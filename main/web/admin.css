@@ -51,7 +51,8 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-si
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
 
-.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.row > .grow { flex: 1 1 180px; margin-bottom: 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 
@@ -82,6 +83,11 @@ input[type="checkbox"] { width: auto; }
 .games { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .games label { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 8px 10px; background: var(--panel-2); border-radius: 9px; }
 .games .na { color: var(--muted); font-size: 12px; }
+
+/* Per game 底分 rows: one labelled row of four inputs each. */
+.stakes { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 14px; }
+.stake-row { display: grid; grid-template-columns: 1fr repeat(4, 1fr); gap: 8px; align-items: end; }
+.stake-row > .name { font-size: 13px; color: var(--muted); padding-bottom: 10px; }
 
 .scan { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .scan li { display: flex; justify-content: space-between; font-size: 13px; padding: 8px 10px; background: var(--panel-2); border-radius: 8px; cursor: pointer; }

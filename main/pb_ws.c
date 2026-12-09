@@ -201,6 +201,14 @@ static void handle_hello(int fd, const pb_jsonp_value_t *root)
         pb_json_int(&j, mn);
         pb_json_key(&j, "maxSeats");
         pb_json_int(&j, mx);
+        /* That game's own 底分 levels: the unit differs per ruleset, so the
+         * lobby must not offer one shared table. */
+        pb_json_key(&j, "stakes");
+        pb_json_arr_open(&j);
+        for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+            pb_json_int(&j, pb_config_stake(&s_lobby->cfg, (pb_game_id_t)g, (uint8_t)i));
+        }
+        pb_json_arr_close(&j);
         pb_json_obj_close(&j);
     }
     pb_json_arr_close(&j);
@@ -273,7 +281,9 @@ static void handle_message(int fd, uint8_t conn, pb_jsonp_value_t *root)
         msg_text(root, "game", slug, sizeof(slug));
         pb_game_id_t game = pb_game_from_slug(slug);
         long seats = pb_jsonp_get_int(root, "seats", 0);
-        long stake = pb_jsonp_get_int(root, "stake", s_lobby->cfg.default_stake[0]);
+        /* A missing stake falls back to that game's lowest configured level:
+         * the unit differs per ruleset, so one global default would be wrong. */
+        long stake = pb_jsonp_get_int(root, "stake", pb_config_stake(&s_lobby->cfg, game, 0));
         if (game == PB_GAME_COUNT) {
             ws_send_frame(fd, "{\"t\":\"error\",\"message\":\"未知游戏\"}");
             return;

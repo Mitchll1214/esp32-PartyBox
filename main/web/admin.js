@@ -64,6 +64,11 @@
   }
 
   // ------------------------------------------------------------- config ----
+  /* Game list shared by the 底分 table and the enable switches. Keep the order
+   * in sync with pb_game_id_t. */
+  var GAMES = [['doudizhu', '斗地主'], ['paodekuai', '跑得快'], ['zhajinhua', '炸金花'],
+               ['guandan', '掼蛋'], ['mahjong', '四川麻将'], ['niuniu', '牛牛']];
+
   function fillConfig(cfg) {
     cfgCache = cfg;
     $('wifiSsid').value = cfg.wifi.ssid || '';
@@ -71,17 +76,40 @@
     $('apSsid').value = cfg.wifi.ap_ssid || '';
     $('maxRooms').value = String(cfg.table.max_rooms || 2);
     $('turnSeconds').value = cfg.table.turn_seconds || 30;
-    (cfg.table.stakes || []).forEach(function (v, i) {
-      var el = $('stake' + i);
-      if (el) { el.value = v; }
+
+    /* Per game 底分 rows. The device reports game_stakes[game] = [4 levels];
+     * the legacy flat table.stakes is only a Dou Dizhu fallback. */
+    var grid = $('stakeGrid');
+    grid.innerHTML = '';
+    var tables = cfg.table.game_stakes || {};
+    GAMES.forEach(function (g) {
+      var row = document.createElement('div');
+      row.className = 'stake-row';
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = g[1];
+      row.appendChild(name);
+      var levels = tables[g[0]] || [];
+      for (var i = 0; i < 4; i++) {
+        var input = document.createElement('input');
+        input.type = 'number';
+        input.min = '1';
+        input.max = '10000';
+        input.dataset.game = g[0];
+        input.dataset.level = String(i);
+        input.title = g[1] + ' 底分档 ' + (i + 1);
+        input.value = levels[i] || '';
+        row.appendChild(input);
+      }
+      grid.appendChild(row);
     });
+
     $('robotsEnabled').checked = !!cfg.table.robots_enabled;
     $('robotConfirm').checked = !!cfg.table.robot_confirm_required;
 
     var games = $('gameGrid');
     games.innerHTML = '';
-    [['doudizhu', '斗地主'], ['paodekuai', '跑得快'], ['zhajinhua', '炸金花'],
-     ['guandan', '掼蛋'], ['mahjong', '四川麻将']].forEach(function (g) {
+    GAMES.forEach(function (g) {
       var label = document.createElement('label');
       var cb = document.createElement('input');
       cb.type = 'checkbox';
@@ -108,6 +136,21 @@
     var pw = $('wifiPassword').value;
     var tk = $('adminToken').value;
 
+    /* Collect the per game 底分 table from the rendered inputs. An empty input
+     * keeps the device's current value instead of writing 0 (validate() would
+     * reset 0 to the factory level, silently discarding the operator's table). */
+    var gameStakes = {};
+    document.querySelectorAll('#stakeGrid input[data-game]').forEach(function (el) {
+      var g = el.dataset.game;
+      var level = +el.dataset.level;
+      if (!gameStakes[g]) {
+        gameStakes[g] = ((cfg.table.game_stakes || {})[g] || []).slice();
+        while (gameStakes[g].length < 4) { gameStakes[g].push(0); }
+      }
+      var v = +el.value;
+      if (v > 0) { gameStakes[g][level] = v; }
+    });
+
     var body = {
       version: cfg.version,
       wifi: {
@@ -117,10 +160,7 @@
         ap_ssid: $('apSsid').value.trim()
       },
       table: {
-        stakes: [
-          +$('stake0').value, +$('stake1').value,
-          +$('stake2').value, +$('stake3').value
-        ],
+        game_stakes: gameStakes,
         robots_enabled: $('robotsEnabled').checked,
         robot_confirm_required: $('robotConfirm').checked,
         robot_fill_delay_s: cfg.table.robot_fill_delay_s,
@@ -215,6 +255,62 @@
     $('otaHint').textContent = '上传中…';
   }
 
+  // ------------------------------------------------------------ records ----
+  function loadRecordNames() {
+    var sel = $('recordPlayer');
+    if (!sel) { return; }
+    api('/api/records/names').then(function (data) {
+      var names = (data && data.names) || [];
+      sel.innerHTML = '';
+      if (!names.length) {
+        var opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '（暂无战绩记录）';
+        sel.appendChild(opt);
+        $('btnClearPlayer').disabled = true;
+        return;
+      }
+      $('btnClearPlayer').disabled = false;
+      names.forEach(function (n) {
+        var opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = n;
+        sel.appendChild(opt);
+      });
+    }).catch(function (e) { toast('读取玩家列表失败：' + e.message); });
+  }
+
+  function clearPlayerRecords() {
+    var sel = $('recordPlayer');
+    var name = sel ? sel.value : '';
+    if (!name) { toast('请先选择玩家'); return; }
+    if (!confirm('确定把「' + name + '」的战绩清空？该玩家会从排行榜消失，其他玩家分数不变。')) {
+      return;
+    }
+    api('/api/records/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name })
+    }).then(function (data) {
+      $('recordHint').textContent = (data && data.message) || '已清除';
+      toast(name + ' 的战绩已重置');
+      loadRecordNames();
+    }).catch(function (e) { toast('清空失败：' + e.message); });
+  }
+
+  function clearAllRecords() {
+    if (!confirm('确定清空全部战绩？所有玩家都会回到默认值，此操作不可撤销。')) { return; }
+    api('/api/records/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '' })
+    }).then(function (data) {
+      $('recordHint').textContent = (data && data.message) || '已清空';
+      toast('全部战绩已清空');
+      loadRecordNames();
+    }).catch(function (e) { toast('清空失败：' + e.message); });
+  }
+
   // --------------------------------------------------------------- wiring ----
   function bind() {
     $('adminToken').value = '';
@@ -222,6 +318,9 @@
 
     $('btnStatusRefresh').onclick = refreshStatus;
     $('btnScan').onclick = scanWifi;
+    $('btnRecordRefresh').onclick = loadRecordNames;
+    $('btnClearPlayer').onclick = clearPlayerRecords;
+    $('btnClearAll').onclick = clearAllRecords;
     $('btnRestart').onclick = function () {
       if (!confirm('确定重启设备？正在进行的牌局会中断。')) { return; }
       api('/api/restart', { method: 'POST' })
@@ -249,5 +348,6 @@
 
   bind();
   loadConfig();
+  loadRecordNames();
   setInterval(refreshStatus, 10000);
 })();

@@ -174,6 +174,12 @@ static esp_err_t api_status(httpd_req_t *req)
         pb_json_int(&j, mn);
         pb_json_key(&j, "maxSeats");
         pb_json_int(&j, mx);
+        pb_json_key(&j, "stakes");
+        pb_json_arr_open(&j);
+        for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+            pb_json_int(&j, pb_config_stake(s_cfg, (pb_game_id_t)g, (uint8_t)i));
+        }
+        pb_json_arr_close(&j);
         pb_json_obj_close(&j);
     }
     pb_json_arr_close(&j);
@@ -198,7 +204,7 @@ static esp_err_t api_config_get(httpd_req_t *req)
     pb_json_key(&j, "ok");
     pb_json_bool(&j, true);
     pb_json_key(&j, "config");
-    char cfg_json[1024];
+    char cfg_json[2048];
     pb_config_to_json(s_cfg, cfg_json, sizeof(cfg_json));
     pb_json_raw(&j, cfg_json);
     pb_json_obj_close(&j);
@@ -319,6 +325,86 @@ static esp_err_t api_leaderboard(httpd_req_t *req)
     pb_ws_lock();
     pb_lobby_leaderboard_json(s_lobby, json, sizeof(json), 10, 50);
     pb_ws_unlock();
+    return send_json(req, json, "200 OK");
+}
+
+/* Names that still own at least one stored record: the picker on the admin
+ * page is built from this so an operator cannot mistype a name and silently
+ * clear nothing. */
+static esp_err_t api_record_names(httpd_req_t *req)
+{
+    char names[512];
+    pb_ws_lock();
+    pb_lobby_record_names_json(s_lobby, names, sizeof(names), 24);
+    pb_ws_unlock();
+    char json[600];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "names");
+    pb_json_raw(&j, names);
+    pb_json_obj_close(&j);
+    if (j.overflow) {
+        return send_error(req, "500 Internal Server Error", "玩家名列表过大");
+    }
+    return send_json(req, json, "200 OK");
+}
+
+/* POST {"name":"alice"} resets that player's history; {"name":""} wipes every
+ * record. The ring lives in RAM and the file is append only, so the file is
+ * rewritten from the edited ring. */
+static esp_err_t api_records_clear(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    int n = read_body(req, s_buf, sizeof(s_buf));
+    if (n <= 0) {
+        return send_error(req, "400 Bad Request", "请求体为空或过大");
+    }
+    static pb_jsonp_pool_t pool;
+    pb_jsonp_value_t *root = pb_jsonp_parse(&pool, s_buf);
+    if (!root || root->type != PB_JSONP_OBJECT) {
+        return send_error(req, "400 Bad Request", "请求体不是合法 JSON 对象");
+    }
+    const char *name = pb_jsonp_get_str(root, "name", NULL);
+    if (!name) {
+        return send_error(req, "400 Bad Request", "缺少 name 字段");
+    }
+    char target[PB_RECORD_NAME];
+    snprintf(target, sizeof(target), "%s", name);
+    bool wipe_all = target[0] == '\0';
+
+    pb_ws_lock();
+    int touched = pb_lobby_clear_player_records(s_lobby, target);
+    bool persisted = pb_storage_rewrite_records(&s_lobby->records);
+    pb_ws_unlock();
+
+    char json[320];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "name");
+    pb_json_str(&j, target);
+    pb_json_key(&j, "cleared");
+    pb_json_int(&j, touched);
+    pb_json_key(&j, "persisted");
+    pb_json_bool(&j, persisted);
+    pb_json_key(&j, "message");
+    if (wipe_all) {
+        pb_json_str(&j, "已清空全部战绩");
+    } else if (touched == 0) {
+        pb_json_str(&j, "没有找到该玩家的战绩");
+    } else {
+        pb_json_str(&j, "已清除该玩家的战绩");
+    }
+    pb_json_obj_close(&j);
+    if (j.overflow) {
+        return send_error(req, "500 Internal Server Error", "响应过大");
+    }
+    pb_ws_notice(wipe_all ? "战绩已被管理员清空" : "一位玩家的战绩已被管理员重置");
     return send_json(req, json, "200 OK");
 }
 
@@ -465,6 +551,8 @@ esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
         {.uri = "/api/rooms", .method = HTTP_GET, .handler = api_rooms},
         {.uri = "/api/records", .method = HTTP_GET, .handler = api_records},
         {.uri = "/api/leaderboard", .method = HTTP_GET, .handler = api_leaderboard},
+        {.uri = "/api/records/names", .method = HTTP_GET, .handler = api_record_names},
+        {.uri = "/api/records/clear", .method = HTTP_POST, .handler = api_records_clear},
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = api_wifi_scan},
         {.uri = "/api/restart", .method = HTTP_POST, .handler = api_restart},
         {.uri = "/api/factory-reset", .method = HTTP_POST, .handler = api_factory_reset},

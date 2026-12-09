@@ -755,7 +755,7 @@ uint8_t pb_lobby_create_room(pb_lobby_t *l, uint8_t conn, pb_game_id_t game, uin
         r->used = true;
         r->game = game;
         r->seats = seats;
-        r->stake = stake ? stake : l->cfg.default_stake[0];
+        r->stake = stake ? stake : pb_config_stake(&l->cfg, game, 0);
         r->state = PB_ROOM_WAITING;
         r->host_seat = 0;
         pb_room_seat_t *host = &r->seat[0];
@@ -1477,6 +1477,60 @@ void pb_lobby_leaderboard_json(const pb_lobby_t *l, char *out, size_t cap, int m
         pb_json_key(&j, "wins");
         pb_json_int(&j, entries[i].wins);
         pb_json_obj_close(&j);
+    }
+    pb_json_arr_close(&j);
+}
+
+/* --------------------------------------------------------------------------
+ * Record maintenance
+ * -------------------------------------------------------------------------- */
+
+int pb_lobby_clear_player_records(pb_lobby_t *l, const char *name)
+{
+    if (!l) {
+        return 0;
+    }
+    return pb_records_clear_player(&l->records, name);
+}
+
+void pb_lobby_record_names_json(const pb_lobby_t *l, char *out, size_t cap, int max)
+{
+    /* A party box never sees many distinct players; a small stack array keeps
+     * the seen-set without an allocation. */
+    enum { NAMES_MAX = 24 };
+    pb_json_t j;
+    pb_json_init(&j, out, cap);
+    pb_json_arr_open(&j);
+    if (l && max > 0) {
+        if (max > NAMES_MAX) {
+            max = NAMES_MAX;
+        }
+        char seen[NAMES_MAX][PB_RECORD_NAME];
+        int n = 0;
+        /* Newest first, so a name that recently left the table comes first. */
+        for (int i = l->records.count - 1; i >= 0 && n < max; i--) {
+            const pb_record_t *rec =
+                &l->records.items[(l->records.head + i) % PB_RECORD_CAPACITY];
+            for (int p = 0; p < rec->player_count && n < max; p++) {
+                const char *name = rec->players[p].name;
+                if (rec->players[p].robot || name[0] == '\0') {
+                    continue;
+                }
+                bool dup = false;
+                for (int k = 0; k < n; k++) {
+                    if (strcmp(seen[k], name) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    continue;
+                }
+                snprintf(seen[n], sizeof(seen[n]), "%s", name);
+                pb_json_str(&j, name);
+                n++;
+            }
+        }
     }
     pb_json_arr_close(&j);
 }

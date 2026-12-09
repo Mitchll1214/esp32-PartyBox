@@ -12,6 +12,7 @@ static const char *const k_game_names[PB_GAME_COUNT] = {
     "炸金花",
     "掼蛋",
     "四川麻将",
+    "牛牛",
 };
 
 static const char *const k_game_slugs[PB_GAME_COUNT] = {
@@ -20,6 +21,26 @@ static const char *const k_game_slugs[PB_GAME_COUNT] = {
     "zhajinhua",
     "guandan",
     "mahjong",
+    "niuniu",
+};
+
+/* Factory 底分 per game, from the lowest to the highest level.
+ *
+ * The numbers follow what the unit means in each ruleset, which is why they
+ * cannot be one shared table:
+ *   - Dou Dizhu   base_score x bid x multiplier   -> 1..10
+ *   - Pao De Kuai base_score per card left        -> 1..10
+ *   - Zhajinhua   ante (every call costs the ante) -> 5..50
+ *   - Guandan     base_score per promoted level    -> 5..50
+ *   - Mahjong     base_score per fan               -> 5..50
+ *   - Niuniu      base_score x hand multiplier      -> 1..10 */
+static const uint16_t k_game_stake_defaults[PB_GAME_COUNT][PB_STAKE_LEVELS] = {
+    {1, 2, 5, 10},   /* doudizhu */
+    {1, 2, 5, 10},   /* paodekuai */
+    {5, 10, 20, 50}, /* zhajinhua */
+    {5, 10, 20, 50}, /* guandan */
+    {5, 10, 20, 50}, /* mahjong */
+    {1, 2, 5, 10},   /* niuniu */
 };
 
 const char *pb_game_name(pb_game_id_t id)
@@ -61,10 +82,11 @@ void pb_config_defaults(pb_config_t *cfg)
     cfg->ap_fallback = true;
     snprintf(cfg->ap_ssid, sizeof(cfg->ap_ssid), "PartyBox-Setup");
     snprintf(cfg->ap_password, sizeof(cfg->ap_password), "partybox");
-    cfg->default_stake[0] = 10;
-    cfg->default_stake[1] = 50;
-    cfg->default_stake[2] = 100;
-    cfg->default_stake[3] = 500;
+    for (int g = 0; g < PB_GAME_COUNT; g++) {
+        for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+            cfg->game_stake[g][i] = k_game_stake_defaults[g][i];
+        }
+    }
     cfg->robots_enabled = true;
     cfg->robot_confirm_required = true;
     cfg->robot_fill_delay_s = 15;
@@ -139,10 +161,17 @@ bool pb_config_validate(pb_config_t *cfg)
         cfg->wifi_password[0] = '\0';
         changed = true;
     }
-    for (int i = 0; i < PB_STAKE_LEVELS; i++) {
-        if (cfg->default_stake[i] == 0) {
-            cfg->default_stake[i] = (uint16_t)(10 << (i * 2));
-            changed = true;
+    for (int g = 0; g < PB_GAME_COUNT; g++) {
+        for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+            if (cfg->game_stake[g][i] == 0) {
+                cfg->game_stake[g][i] = k_game_stake_defaults[g][i];
+                changed = true;
+            } else if (cfg->game_stake[g][i] > PB_STAKE_MAX) {
+                /* Keep settlement maths inside int32: 10000 x 3 (max bid) x
+                 * 2^17 (multiplier cap) still fits with room to spare. */
+                cfg->game_stake[g][i] = PB_STAKE_MAX;
+                changed = true;
+            }
         }
     }
     FIX(cfg->max_rooms, cfg->max_rooms < 1 || cfg->max_rooms > 2, cfg->max_rooms < 1 ? 1 : 2);
@@ -186,12 +215,26 @@ static size_t config_to_json_impl(const pb_config_t *cfg, char *out, size_t cap,
 
     pb_json_key(&j, "table");
     pb_json_obj_open(&j);
+    /* Per game stake tables: {"doudizhu":[1,2,5,10], ...}. The old flat
+     * "stakes" array is still emitted as the Dou Dizhu table so an older
+     * client keeps working, but it is no longer read back. */
     pb_json_key(&j, "stakes");
     pb_json_arr_open(&j);
     for (int i = 0; i < PB_STAKE_LEVELS; i++) {
-        pb_json_int(&j, cfg->default_stake[i]);
+        pb_json_int(&j, cfg->game_stake[PB_GAME_DOUDIZHU][i]);
     }
     pb_json_arr_close(&j);
+    pb_json_key(&j, "game_stakes");
+    pb_json_obj_open(&j);
+    for (int g = 0; g < PB_GAME_COUNT; g++) {
+        pb_json_key(&j, pb_game_slug((pb_game_id_t)g));
+        pb_json_arr_open(&j);
+        for (int i = 0; i < PB_STAKE_LEVELS; i++) {
+            pb_json_int(&j, cfg->game_stake[g][i]);
+        }
+        pb_json_arr_close(&j);
+    }
+    pb_json_obj_close(&j);
     pb_json_key(&j, "robots_enabled");
     pb_json_bool(&j, cfg->robots_enabled);
     pb_json_key(&j, "robot_confirm_required");
@@ -274,13 +317,33 @@ bool pb_config_from_json(pb_config_t *cfg, const char *json)
 
     const pb_jsonp_value_t *table = pb_jsonp_get(root, "table");
     if (table && table->type == PB_JSONP_OBJECT) {
+        /* Per game tables first; the legacy flat "stakes" array (the per-game
+         * layout did not exist when it was written) is then folded into the
+         * Dou Dizhu row only, so an old NVS blob keeps a sensible value. */
+        const pb_jsonp_value_t *tables = pb_jsonp_get(table, "game_stakes");
+        if (tables && tables->type == PB_JSONP_OBJECT) {
+            for (int g = 0; g < PB_GAME_COUNT; g++) {
+                const pb_jsonp_value_t *row =
+                    pb_jsonp_get(tables, pb_game_slug((pb_game_id_t)g));
+                if (!row || row->type != PB_JSONP_ARRAY) {
+                    continue;
+                }
+                int idx = 0;
+                for (const pb_jsonp_value_t *v = row->first_child;
+                     v && idx < PB_STAKE_LEVELS; v = v->next_sibling, idx++) {
+                    if (v->type == PB_JSONP_NUMBER && v->number > 0) {
+                        cfg->game_stake[g][idx] = (uint16_t)v->number;
+                    }
+                }
+            }
+        }
         const pb_jsonp_value_t *stakes = pb_jsonp_get(table, "stakes");
         if (stakes && stakes->type == PB_JSONP_ARRAY) {
             int idx = 0;
             for (const pb_jsonp_value_t *v = stakes->first_child; v && idx < PB_STAKE_LEVELS;
                  v = v->next_sibling, idx++) {
-                if (v->type == PB_JSONP_NUMBER) {
-                    cfg->default_stake[idx] = (uint16_t)v->number;
+                if (v->type == PB_JSONP_NUMBER && v->number > 0) {
+                    cfg->game_stake[PB_GAME_DOUDIZHU][idx] = (uint16_t)v->number;
                 }
             }
         }
@@ -301,4 +364,16 @@ bool pb_config_from_json(pb_config_t *cfg, const char *json)
     parse_games(cfg, pb_jsonp_get(root, "games"));
     pb_config_validate(cfg);
     return true;
+}
+
+uint16_t pb_config_stake(const pb_config_t *cfg, pb_game_id_t game, uint8_t level)
+{
+    if (!cfg || game < 0 || game >= PB_GAME_COUNT) {
+        return 0;
+    }
+    if (level >= PB_STAKE_LEVELS) {
+        level = 0;
+    }
+    uint16_t v = cfg->game_stake[game][level];
+    return v ? v : k_game_stake_defaults[game][level];
 }

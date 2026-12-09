@@ -247,6 +247,7 @@
       o.textContent = g.name + '（' + g.minSeats + '-' + g.maxSeats + ' 人）';
       o.dataset.min = g.minSeats;
       o.dataset.max = g.maxSeats;
+      o.dataset.stakes = JSON.stringify(g.stakes || []);
       sel.appendChild(o);
       any = true;
     });
@@ -269,20 +270,29 @@
       var o = document.createElement('option');
       o.value = String(n);
       o.textContent = n + ' 人';
-      if (n === 3) { o.selected = true; }
+      if (n === min) { o.selected = true; }
       seats.appendChild(o);
     }
+    fillStakes();
   }
 
+  /* 底分 levels come from the device per game: Dou Dizhu scores a bid multiple
+   * while Zhajinhua treats the same number as an ante, so one shared table
+   * would be wrong for at least one of them. */
   function fillStakes() {
     var sel = $('stakeSelect');
-    var levels = [10, 50, 100, 500];
+    var game = $('gameSelect').selectedOptions[0];
+    var levels = [];
+    if (game && game.dataset.stakes) {
+      try { levels = JSON.parse(game.dataset.stakes) || []; } catch (e) { levels = []; }
+    }
+    if (!levels.length) { levels = [1, 2, 5, 10]; }
     sel.innerHTML = '';
     levels.forEach(function (v, i) {
       var o = document.createElement('option');
       o.value = String(v);
       o.textContent = v + ' 分';
-      if (i === 1) { o.selected = true; }
+      if (i === 0) { o.selected = true; }
       sel.appendChild(o);
     });
   }
@@ -672,7 +682,8 @@
   }
 
   function gameLabel(v) { return { doudizhu: '斗地主', paodekuai: '跑得快',
-    zhajinhua: '炸金花', guandan: '掼蛋', mahjong: '四川麻将' }[v.game] || v.game; }
+    zhajinhua: '炸金花', guandan: '掼蛋', mahjong: '四川麻将',
+    niuniu: '牛牛' }[v.game] || v.game; }
 
   /* Greyed-out seats: folded (Zhajinhua) or already hu (Mahjong). */
   function seatOut(v, s) {
@@ -686,6 +697,11 @@
       return v.hu && v.hu[s] ? '已胡' : ((v.cardsLeft && v.cardsLeft[s]) || 0) + ' 张';
     }
     if (v.game === 'zhajinhua' && seatOut(v, s)) { return '弃牌'; }
+    /* Niu Niu reveals the hand type instead of a card count once the round is
+     * settled: five cards are always held, so the count says nothing. */
+    if (v.game === 'niuniu' && v.hands && v.hands[s]) {
+      return v.hands[s].type + ' x' + v.hands[s].multiplier;
+    }
     var n = (v.cardsLeft && v.cardsLeft[s] !== undefined) ? v.cardsLeft[s] : '-';
     return n + ' 张';
   }
@@ -762,6 +778,10 @@
       }
       if (v.game === 'guandan' && me >= 0 && (seat & 1) === (me & 1)) { tags.push('队友'); }
       if (v.game === 'zhajinhua' && v.looked && v.looked[seat]) { tags.push('已看牌'); }
+      if (v.game === 'niuniu' && v.banker === seat) { tags.push('庄'); }
+      if (v.game === 'niuniu' && v.bet && v.bet[seat] > 0 && v.banker !== seat) {
+        tags.push('注 x' + v.bet[seat]);
+      }
       if (v.game === 'mahjong' && v.dingque && v.dingque[seat] !== null &&
           v.dingque[seat] !== undefined) {
         tags.push('缺' + suitName(v.dingque[seat]));
@@ -829,6 +849,12 @@
       if (v.pending) {
         info.push(nameOf(players, v.pending.seat) + ' 可' + pendingLabel(v.pending.type));
       }
+    } else if (v.game === 'niuniu') {
+      info.push(v.phase === 'over' ? '结束' : '下注');
+      if (v.banker !== null && v.banker !== undefined) {
+        info.push('庄家：' + nameOf(players, v.banker));
+      }
+      info.push('上限 x' + v.maxBet);
     }
     if (v.yourTurn) { info.push('轮到你了'); }
     if (v.over) { info.push('本局结束'); }
@@ -889,6 +915,48 @@
         ht.textContent = '你的牌型：' + v.handType;
         tp.appendChild(ht);
       }
+      return;
+    }
+
+    if (v.game === 'niuniu') {
+      /* Niu Niu has no cards on the felt: the table shows the dealer, the bets
+       * and (once settled) every hand type with its multiplier. */
+      var nn = document.createElement('div');
+      nn.className = 'table-info';
+      var parts = ['庄家 ' + nameOf(players, v.banker)];
+      if (v.maxBet) { parts.push('下注上限 x' + v.maxBet); }
+      nn.textContent = parts.join(' · ');
+      tp.appendChild(nn);
+
+      var rows = document.createElement('div');
+      rows.className = 'nn-rows';
+      for (var ns = 0; ns < v.seats; ns++) {
+        var row = document.createElement('div');
+        row.className = 'nn-row' + (ns === v.banker ? ' banker' : '');
+        var who = document.createElement('span');
+        who.className = 'who';
+        who.textContent = (ns === me ? '你' : nameOf(players, ns)) +
+                          (ns === v.banker ? '（庄）' : '');
+        row.appendChild(who);
+        var hand = v.hands ? v.hands[ns] : null;
+        var what = document.createElement('span');
+        what.className = 'what';
+        if (hand) {
+          /* Only the settled table sees every seat's cards. */
+          what.textContent = hand.type + ' x' + hand.multiplier;
+          (hand.cards || []).forEach(function (id) {
+            var c = cardEl(id, true);
+            c.classList.add('nn-mini');
+            what.appendChild(c);
+          });
+        } else {
+          what.textContent = v.bet && v.bet[ns] > 0 && ns !== v.banker
+            ? '注 x' + v.bet[ns] : '等待';
+        }
+        row.appendChild(what);
+        rows.appendChild(row);
+      }
+      tp.appendChild(rows);
       return;
     }
 
@@ -973,6 +1041,7 @@
 
     if (v.game === 'mahjong') { renderMahjongActions(v, me, players); return; }
     if (v.game === 'zhajinhua') { renderZjhActions(v, me, players); return; }
+    if (v.game === 'niuniu') { renderNnActions(v, me, players); return; }
 
     var canAct = !!v.yourTurn;
     var following = v.lastPlayer !== null && v.lastPlayer !== undefined;
@@ -1074,6 +1143,32 @@
       if (ids.length !== 1) { toast('请选择一张要打出的牌'); return; }
       sendAction('discard', { cards: ids });
     });
+  }
+
+  function renderNnActions(v, me, players) {
+    var canAct = !!v.yourTurn;
+    var top = v.maxBet || 5;
+    /* Niu Niu needs one decision: how many units to bet against the banker. The
+     * dealer never bets, so it just sees whose turn it is. */
+    if (v.banker === me) {
+      addAction('你是庄家，等闲家下注', 'ghost', true, function () {});
+      return;
+    }
+    if (v.bet && v.bet[me] > 0 && !canAct) {
+      addAction('已下注 x' + v.bet[me] + '，等其他人…', 'ghost', true, function () {});
+      return;
+    }
+    if (!canAct) {
+      addAction('等 ' + nameOf(players, v.currentSeat) + ' 下注…', 'ghost', true,
+                function () {});
+      return;
+    }
+    for (var u = 1; u <= top; u++) {
+      (function (units) {
+        addAction('下注 x' + units, units === 1 ? 'ghost' : 'primary', false,
+                  function () { sendAction('bet', { value: units }); });
+      })(u);
+    }
   }
 
   function pickIds() {

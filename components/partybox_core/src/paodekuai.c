@@ -92,13 +92,19 @@ void pb_pdk_settle(pb_pdk_t *g)
 {
     /* Winner gains the cards left by everybody else; each loser loses the number
      * of cards still in hand. Rank order beyond the winner is recorded in
-     * finish_order. */
+     * finish_order.
+     *
+     * The count is scaled by base_score so the table's 底分 actually means
+     * something here: without the factor the room stake was a dead setting and
+     * every Pao De Kuai table scored the same, no matter what the operator
+     * configured. */
+    const int32_t unit = g->cfg.base_score ? (int32_t)g->cfg.base_score : 1;
     int32_t gain = 0;
     for (int i = 0; i < g->seats; i++) {
         if (i == g->winner) {
             continue;
         }
-        int32_t left = g->remaining[i];
+        int32_t left = (int32_t)g->remaining[i] * unit;
         g->score_delta[i] = -left;
         gain += left;
     }

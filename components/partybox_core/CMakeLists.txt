@@ -15,6 +15,7 @@ idf_component_register(
         "src/json.c"
         "src/jsonp.c"
         "src/lobby.c"
+        "src/niuniu.c"
         "src/paodekuai.c"
         "src/records.c"
         "src/tiles.c"

@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="./assets/readme/hero.svg" width="100%"
-       alt="ESP32 PartyBox：基于 ESP32-S3 的局域网多人棋牌服务器；左侧是项目名与 1606 项主机测试等数据，右侧是斗地主牌桌示意（两名对手只见剩余张数，下方是自己的手牌）">
+       alt="ESP32 PartyBox：基于 ESP32-S3 的局域网多人棋牌服务器；左侧是项目名与 1842 项主机测试等数据，右侧是斗地主牌桌示意（两名对手只见剩余张数，下方是自己的手牌）">
 </p>
 
 几个人连上同一个 Wi-Fi，用手机浏览器打开设备地址，就能开一桌斗地主、跑得快、
@@ -20,13 +20,14 @@
 | 炸金花 | 2–6 | 完整实现：看牌翻倍、跟注/加注/弃牌、比牌摊牌 |
 | 掼蛋 | 4 | 完整实现：两副牌、级牌、进贡制之外的升级与接风 |
 | 四川麻将 | 4 | 完整实现：定缺、碰杠胡、血战到底、番型计分 |
+| 牛牛 | 2–6 | 完整实现：五张凑十、五花/炸弹/五小牛倍数、庄闲结算 |
 
-五款游戏共用同一套大厅、房间、座位、机器人、超时托管与结算逻辑，
+六款游戏共用同一套大厅、房间、座位、机器人、超时托管与结算逻辑，
 逐项完成度见 [docs/STATUS.md](docs/STATUS.md)。
 
 围绕牌局还带了一套完整的外围：大厅、房间与座位、准备与开局、机器人补位确认、
 回合超时托管、断线重连、积分结算、排行榜、NVS 配置、SPIFFS 战绩持久化，
-以及一个能改 Wi-Fi、传固件、恢复出厂的管理后台。
+以及一个能改 Wi-Fi、传固件、清空战绩、恢复出厂的管理后台。
 
 <p align="center">
   <img src="./assets/readme/flow.svg" width="100%"
@@ -85,7 +86,7 @@ CC="zig cc" sh tools/host_test.sh     # 或显式指定编译器
 当前结果：
 
 ```
-1606 passed, 0 failed
+1842 passed, 0 failed
 ```
 
 覆盖牌模型与编码、洗牌确定性、牌型识别与比较（含炸弹、飞机、连对边界）、
@@ -101,7 +102,7 @@ partitions.csv              16 MB 分区表：factory 2 MB + 两个 OTA 各 6 MB
 sdkconfig.defaults          ESP32-S3 / PSRAM / HTTP / WebSocket 默认配置
 components/partybox_core/   纯 C 游戏核心，无 ESP-IDF 依赖
   include/pb/               公共头文件
-  src/                      牌模型、牌型、五款游戏规则、机器人、大厅、战绩、JSON
+  src/                      牌模型、牌型、六款游戏规则、机器人、大厅、战绩、JSON
 main/                       ESP-IDF 设备层
   main.c                    启动顺序与 200 ms 定时任务
   pb_wifi.c/.h              Wi-Fi Station + 配网 AP 回退
@@ -142,7 +143,7 @@ docs/                       协议、架构、部署、排障等文档
 | [docs/API.md](docs/API.md) | HTTP API 逐端点说明 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | WebSocket 消息协议（客户端 ↔ 服务器） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 分层架构、数据结构、状态机 |
-| [docs/RULES.md](docs/RULES.md) | 五款游戏的规则与计分 |
+| [docs/RULES.md](docs/RULES.md) | 六款游戏的规则与计分 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 常见故障排查 |
 
 ## 许可

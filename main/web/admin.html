@@ -72,12 +72,9 @@
         <input id="turnSeconds" type="number" min="5" max="120">
       </label>
     </div>
-    <div class="grid4" id="stakeGrid">
-      <label class="field"><span>底分 1</span><input id="stake0" type="number" min="1" max="10000"></label>
-      <label class="field"><span>底分 2</span><input id="stake1" type="number" min="1" max="10000"></label>
-      <label class="field"><span>底分 3</span><input id="stake2" type="number" min="1" max="10000"></label>
-      <label class="field"><span>底分 4</span><input id="stake3" type="number" min="1" max="10000"></label>
-    </div>
+    <p class="muted small">每个游戏的「底分」单位不同：斗地主/跑得快按倍数与剩牌，炸金花是底注，
+      掼蛋按升级级数，麻将按番数，牛牛按牌型倍数。所以每种游戏单独设置四档。</p>
+    <div id="stakeGrid" class="stakes"></div>
     <label class="check">
       <input type="checkbox" id="robotsEnabled">
       <span>人数不够时允许机器人加入</span>
@@ -102,6 +99,21 @@
     <div class="bar"><div class="fill" id="otaBar"></div></div>
     <p class="hint" id="otaHint"></p>
     <button class="btn primary block" id="btnOta" disabled>上传并更新</button>
+  </section>
+
+  <section class="card">
+    <h2>战绩管理</h2>
+    <p class="muted small">把一个玩家的战绩还原成默认值：该玩家会从排行榜和历史记录中消失，其他玩家的分数不受影响。</p>
+    <div class="row">
+      <label class="field grow">
+        <span>选择玩家</span>
+        <select id="recordPlayer"></select>
+      </label>
+      <button class="btn ghost" id="btnRecordRefresh">刷新列表</button>
+    </div>
+    <button class="btn danger block" id="btnClearPlayer">清空该玩家战绩</button>
+    <button class="btn danger block" id="btnClearAll">清空全部战绩</button>
+    <p class="hint" id="recordHint"></p>
   </section>
 
   <section class="card">

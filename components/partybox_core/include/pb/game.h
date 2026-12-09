@@ -16,6 +16,7 @@
 #include "pb/guandan.h"
 #include "pb/json.h"
 #include "pb/mahjong.h"
+#include "pb/niuniu.h"
 #include "pb/paodekuai.h"
 #include "pb/tiles.h"
 #include "pb/zhajinhua.h"
@@ -38,6 +39,7 @@ typedef struct {
         pb_zjh_t zjh;
         pb_gd_t gd;
         pb_mj_t mj;
+        pb_nn_t nn;
     } u;
 } pb_game_t;
 

@@ -38,6 +38,11 @@ bool pb_storage_append_record(const pb_record_t *rec);
  * of records read (0 when the file does not exist). */
 int pb_storage_load_records(pb_records_t *recs);
 
+/* Replace the whole record file with the contents of `recs` (oldest first).
+ * Used after the ring was edited in RAM (e.g. one player's history cleared),
+ * because the file is append only. Returns false when SPIFFS is unavailable. */
+bool pb_storage_rewrite_records(const pb_records_t *recs);
+
 /* Factory reset helper: wipe the config and the record file. */
 void pb_storage_clear_all(void);
 

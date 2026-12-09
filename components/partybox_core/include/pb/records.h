@@ -21,18 +21,20 @@ extern "C" {
 #define PB_RECORD_CAPACITY 96
 
 typedef struct {
+    char name[PB_RECORD_NAME];
+    int32_t score;
+    bool robot;
+    uint8_t place;          /* 1 = winner */
+} pb_record_player_t;
+
+typedef struct {
     uint32_t seq;
     uint32_t ended_at;          /* unix seconds */
     uint8_t game;               /* pb_game_id_t */
     uint8_t player_count;
     uint8_t winner_seat;
     uint16_t rounds;            /* number of hands played in the match */
-    struct {
-        char name[PB_RECORD_NAME];
-        int32_t score;
-        bool robot;
-        uint8_t place;          /* 1 = winner */
-    } players[PB_RECORD_PLAYERS];
+    pb_record_player_t players[PB_RECORD_PLAYERS];
 } pb_record_t;
 
 typedef struct {
@@ -81,6 +83,21 @@ typedef struct {
  * (descending) then wins. Returns the number of entries written. */
 int pb_leaderboard_build(const pb_records_t *r, pb_leaderboard_entry_t *out, int max,
                          int record_limit);
+
+/* Drop one player from every stored record, i.e. reset that player's history to
+ * its default (no matches, no score, no wins).
+ *
+ * The match itself is kept, because the other seats earned their points in it.
+ * Their scores are left untouched: clearing one player's history must never
+ * move somebody else's total. Such a record therefore no longer sums to zero,
+ * which is expected — the leaderboard is a per-player sum, not a ledger.
+ * A record left with fewer than two seats is dropped, since a one-seat match
+ * carries no result anymore; places and the winner are recomputed for the
+ * remaining seats.
+ *
+ * `name` is matched exactly. An empty name purges every record (full reset).
+ * Returns the number of records dropped or rewritten. */
+int pb_records_clear_player(pb_records_t *r, const char *name);
 
 #ifdef __cplusplus
 }
