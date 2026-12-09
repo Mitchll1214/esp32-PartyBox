@@ -30,6 +30,7 @@
 #include "pb/config.h"
 #include "pb/lobby.h"
 #include "pb/records.h"
+#include "pb_clients.h"
 #include "pb_http.h"
 #include "pb_storage.h"
 #include "pb_wifi.h"
@@ -48,6 +49,10 @@ static char *s_scratch;
 #define PB_TICK_MS 200
 #define PB_WIFI_POLL_MS 500
 #define PB_CLOCK_POLL_MS 5000
+/* The device table is re-derived from httpd, lwIP and the Wi-Fi driver. Once a
+ * second is plenty: the shortest idle window the admin page offers is a minute,
+ * and a pass walks PB_CLIENT_MAX entries. */
+#define PB_CLIENTS_POLL_MS 1000
 
 static void *alloc_scratch(size_t bytes)
 {
@@ -95,11 +100,13 @@ static void tick_task(void *arg)
     (void)arg;
     uint32_t since_wifi = 0;
     uint32_t since_clock = 0;
+    uint32_t since_clients = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(PB_TICK_MS));
         pb_ws_tick();
         since_wifi += PB_TICK_MS;
         since_clock += PB_TICK_MS;
+        since_clients += PB_TICK_MS;
         /* Refresh the hardware entropy on every tick. It is folded into the
          * shuffle seed of each hand, so the deal cannot be replayed from the
          * published source code. */
@@ -107,6 +114,13 @@ static void tick_task(void *arg)
         if (since_wifi >= PB_WIFI_POLL_MS) {
             since_wifi = 0;
             pb_wifi_poll();
+        }
+        /* Re-derive the device table and release whatever has gone idle. Once a
+         * second is enough: the shortest window the admin page can configure is
+         * a minute, and every pass walks 16 entries. */
+        if (since_clients >= PB_CLIENTS_POLL_MS) {
+            since_clients = 0;
+            pb_clients_poll();
         }
         if (since_clock >= PB_CLOCK_POLL_MS) {
             since_clock = 0;

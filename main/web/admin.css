@@ -93,6 +93,25 @@ input[type="checkbox"] { width: auto; }
 .scan li { display: flex; justify-content: space-between; font-size: 13px; padding: 8px 10px; background: var(--panel-2); border-radius: 8px; cursor: pointer; }
 .scan li:hover { border: 1px solid var(--accent); }
 
+/* Online device rows: who it is on the left, what it is doing and the one
+ * action the page offers on the right. */
+.devices { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.devices .empty { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+.device { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--panel-2); border-radius: 9px; border-left: 3px solid var(--line); }
+.device.seated { border-left-color: var(--accent); }
+.device.playing { border-left-color: var(--accent-2); }
+.device.wifi { border-left-color: var(--danger); }
+.dev-main { min-width: 0; flex: 1 1 auto; }
+.dev-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-meta { font-size: 12px; color: var(--muted); word-break: break-all; margin-top: 2px; }
+.dev-side { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.dev-idle { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); white-space: nowrap; }
+.tag.seated { color: var(--accent); border-color: var(--accent); }
+.tag.playing { color: var(--accent-2); border-color: var(--accent-2); }
+.tag.wifi { color: var(--danger); border-color: var(--danger); }
+.btn.small { font-size: 12px; padding: 6px 10px; border-radius: 8px; }
+
 .bar { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-top: 12px; }
 .fill { height: 100%; width: 0; background: var(--accent-2); transition: width .2s ease; }
 

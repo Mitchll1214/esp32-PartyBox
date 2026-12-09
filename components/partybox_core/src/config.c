@@ -79,9 +79,13 @@ void pb_config_defaults(pb_config_t *cfg)
     cfg->wifi_ssid[0] = '\0';
     cfg->wifi_password[0] = '\0';
     snprintf(cfg->hostname, sizeof(cfg->hostname), "partybox");
-    cfg->ap_fallback = true;
+    cfg->ap_mode = PB_AP_FALLBACK;
     snprintf(cfg->ap_ssid, sizeof(cfg->ap_ssid), "PartyBox-Setup");
     snprintf(cfg->ap_password, sizeof(cfg->ap_password), "partybox");
+    cfg->ap_max_clients = 8;
+    /* Five minutes: long enough for a phone that went to sleep to come back,
+     * short enough that a stale tab stops costing a socket. */
+    cfg->idle_kick_minutes = 5;
     for (int g = 0; g < PB_GAME_COUNT; g++) {
         for (int i = 0; i < PB_STAKE_LEVELS; i++) {
             cfg->game_stake[g][i] = k_game_stake_defaults[g][i];
@@ -175,6 +179,12 @@ bool pb_config_validate(pb_config_t *cfg)
         }
     }
     FIX(cfg->max_rooms, cfg->max_rooms < 1 || cfg->max_rooms > 2, cfg->max_rooms < 1 ? 1 : 2);
+    FIX(cfg->ap_mode, cfg->ap_mode < PB_AP_OFF || cfg->ap_mode > PB_AP_ALWAYS, PB_AP_FALLBACK);
+    FIX(cfg->ap_max_clients,
+        cfg->ap_max_clients < 1 || cfg->ap_max_clients > PB_AP_MAX_CLIENTS_LIMIT,
+        cfg->ap_max_clients < 1 ? 1 : PB_AP_MAX_CLIENTS_LIMIT);
+    FIX(cfg->idle_kick_minutes, cfg->idle_kick_minutes > PB_IDLE_KICK_MAX_MINUTES,
+        PB_IDLE_KICK_MAX_MINUTES);
     FIX(cfg->turn_seconds, cfg->turn_seconds < 10 || cfg->turn_seconds > 120,
         cfg->turn_seconds < 10 ? 10 : 120);
     FIX(cfg->robot_fill_delay_s, cfg->robot_fill_delay_s > 60,
@@ -203,8 +213,16 @@ static size_t config_to_json_impl(const pb_config_t *cfg, char *out, size_t cap,
     pb_json_bool(&j, cfg->wifi_password[0] != '\0');
     pb_json_key(&j, "hostname");
     pb_json_str(&j, cfg->hostname);
+    pb_json_key(&j, "ap_mode");
+    pb_json_int(&j, cfg->ap_mode);
+    /* Older admin pages only know this boolean; keep emitting it so a stale
+     * cached page still renders the right switch state. */
     pb_json_key(&j, "ap_fallback");
-    pb_json_bool(&j, cfg->ap_fallback);
+    pb_json_bool(&j, cfg->ap_mode != PB_AP_OFF);
+    pb_json_key(&j, "ap_max_clients");
+    pb_json_int(&j, cfg->ap_max_clients);
+    pb_json_key(&j, "idle_kick_minutes");
+    pb_json_int(&j, cfg->idle_kick_minutes);
     pb_json_key(&j, "ap_ssid");
     pb_json_str(&j, cfg->ap_ssid);
     if (secrets) {
@@ -307,7 +325,20 @@ bool pb_config_from_json(pb_config_t *cfg, const char *json)
         }
         copy_str(cfg->hostname, sizeof(cfg->hostname),
                  pb_jsonp_get_str(wifi, "hostname", cfg->hostname));
-        cfg->ap_fallback = pb_jsonp_get_bool(wifi, "ap_fallback", cfg->ap_fallback);
+        /* `ap_mode` is the current field. A blob written by v2 only has the
+         * boolean, where true meant "start the setup AP when joining fails",
+         * i.e. exactly PB_AP_FALLBACK. */
+        const pb_jsonp_value_t *mode = pb_jsonp_get(wifi, "ap_mode");
+        if (mode && mode->type == PB_JSONP_NUMBER) {
+            cfg->ap_mode = (pb_ap_mode_t)mode->number;
+        } else {
+            bool fallback = pb_jsonp_get_bool(wifi, "ap_fallback", cfg->ap_mode != PB_AP_OFF);
+            cfg->ap_mode = fallback ? PB_AP_FALLBACK : PB_AP_OFF;
+        }
+        cfg->ap_max_clients =
+            (uint8_t)pb_jsonp_get_int(wifi, "ap_max_clients", cfg->ap_max_clients);
+        cfg->idle_kick_minutes =
+            (uint8_t)pb_jsonp_get_int(wifi, "idle_kick_minutes", cfg->idle_kick_minutes);
         copy_str(cfg->ap_ssid, sizeof(cfg->ap_ssid), pb_jsonp_get_str(wifi, "ap_ssid", cfg->ap_ssid));
         const pb_jsonp_value_t *apw = pb_jsonp_get(wifi, "ap_password");
         if (apw && apw->type == PB_JSONP_STRING) {

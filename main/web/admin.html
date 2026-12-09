@@ -24,6 +24,19 @@
     </div>
   </section>
 
+  <section class="card" id="clientsCard">
+    <h2>在线设备</h2>
+    <p class="muted small">连上本机热点、或正占着服务器连接的设备。只有「已入座」的玩家会被自动豁免；
+      其余长时间没有任何访问的设备会按下面的空闲时长自动断开，避免占满连接名额。</p>
+    <dl class="kv" id="clientsKv"><dt>读取中…</dt><dd></dd></dl>
+    <ul class="devices" id="deviceList"></ul>
+    <div class="row">
+      <button class="btn ghost" id="btnClientsRefresh">刷新</button>
+      <button class="btn ghost" id="btnReleaseIdle">立即清理空闲连接</button>
+    </div>
+    <p class="hint" id="clientsHint"></p>
+  </section>
+
   <section class="card">
     <h2>管理令牌</h2>
     <p class="muted small">设备未设置令牌时，同一局域网内任何人都能修改配置。建议设置一个令牌。</p>
@@ -47,14 +60,32 @@
       <button class="btn ghost" id="btnScan">扫描附近网络</button>
     </div>
     <ul class="scan" id="scanList"></ul>
-    <label class="check">
-      <input type="checkbox" id="apFallback">
-      <span>连接失败时开启配网热点</span>
+    <label class="field">
+      <span>热点模式</span>
+      <select id="apMode">
+        <option value="0">关闭（只连路由器）</option>
+        <option value="1">连不上路由器时开启（配网用）</option>
+        <option value="2">常开（手机直连本机打牌）</option>
+      </select>
     </label>
+    <p class="muted small">只有<b>常开</b>模式才能看到并踢掉连着本机热点的设备：设备自己当热点时，
+      被踢的手机无法自行回连；只连路由器时，最多只能断开它的连接。</p>
     <label class="field">
       <span>配网热点名称</span>
       <input id="apSsid" maxlength="32">
     </label>
+    <div class="grid2">
+      <label class="field">
+        <span>热点最多接入设备数</span>
+        <input id="apMaxClients" type="number" min="1" max="10">
+      </label>
+      <label class="field">
+        <span>空闲多久自动断开（分钟）</span>
+        <input id="idleKickMinutes" type="number" min="0" max="60">
+      </label>
+    </div>
+    <p class="muted small">空闲判定：没入座的连接，只要这段时间内既没有访问游戏页、也没有
+      WebSocket 通讯就断开。<b>0 表示不自动断开</b>，只保留后台手动踢人。</p>
   </section>
 
   <section class="card">

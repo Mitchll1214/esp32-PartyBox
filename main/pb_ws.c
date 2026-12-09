@@ -12,6 +12,7 @@
 #include "pb/json.h"
 #include "pb/jsonp.h"
 #include "pb/tiles.h"
+#include "pb_clients.h"
 #include "pb_storage.h"
 
 static const char *TAG = "pb_ws";
@@ -57,6 +58,33 @@ int pb_ws_client_count(void)
     int n = s_client_count;
     pb_ws_unlock();
     return n;
+}
+
+bool pb_ws_peer(int sockfd, pb_ws_peer_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    pb_ws_lock();
+    uint8_t conn = 0xFF;
+    for (int i = 0; i < WS_MAX_CLIENTS; i++) {
+        if (s_clients[i].fd == sockfd) {
+            conn = s_clients[i].conn;
+            break;
+        }
+    }
+    /* A connection only reaches the lobby table after hello; before that the
+     * socket is a lurker by definition. */
+    if (conn != 0xFF && s_lobby && conn < PB_MAX_CONNS && s_lobby->conns[conn].used) {
+        const pb_conn_t *lc = &s_lobby->conns[conn];
+        out->found = true;
+        out->conn = conn;
+        out->in_room = (lc->room != 0xFF);
+        snprintf(out->name, sizeof(out->name), "%s", lc->name);
+    }
+    pb_ws_unlock();
+    return out->found;
 }
 
 static ws_client_t *client_by_conn(uint8_t conn)
@@ -416,6 +444,9 @@ static void handle_message(int fd, uint8_t conn, pb_jsonp_value_t *root)
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
+        /* Handshake: only from here on is this socket a real client rather than
+         * a browser tab holding a bare TCP connection. */
+        pb_clients_mark_ws(httpd_req_to_sockfd(req));
         return ESP_OK; /* handshake */
     }
     httpd_ws_frame_t frame = {0};
@@ -423,6 +454,9 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (err != ESP_OK) {
         return err;
     }
+    /* A frame, even an empty one, is proof of life: it keeps the idle policy
+     * from releasing a phone whose owner is actually using it. */
+    pb_clients_touch(httpd_req_to_sockfd(req));
     if (frame.len == 0) {
         return ESP_OK;
     }
@@ -481,6 +515,9 @@ void pb_ws_open_callback(httpd_handle_t hd, int sockfd)
         }
     }
     pb_ws_unlock();
+    /* A new socket is a potential lurker: it counts against the budget from the
+     * moment it is accepted, not from the moment it says hello. */
+    pb_clients_on_open(sockfd);
     ESP_LOGI(TAG, "client connected (fd %d)", sockfd);
     (void)hd;
 }
@@ -504,6 +541,10 @@ void pb_ws_close_callback(httpd_handle_t hd, int sockfd)
         pb_lobby_disconnect(s_lobby, conn);
     }
     pb_ws_unlock();
+    /* Keep the device table in step: a phone that merely closed its socket but
+     * is still associated with our AP stays listed, with its idle clock
+     * running. */
+    pb_clients_on_close(sockfd);
     ESP_LOGI(TAG, "client disconnected (fd %d)", sockfd);
     (void)hd;
 }

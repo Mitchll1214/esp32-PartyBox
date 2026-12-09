@@ -8,6 +8,7 @@ idf_component_register(
     SRCS
         "src/bot.c"
         "src/cards.c"
+        "src/client.c"
         "src/combo.c"
         "src/config.c"
         "src/doudizhu.c"

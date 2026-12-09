@@ -16,8 +16,29 @@
 extern "C" {
 #endif
 
-#define PB_CONFIG_VERSION 2u
+#define PB_CONFIG_VERSION 3u
 #define PB_STAKE_LEVELS 4
+/* Access point policy.
+ *
+ * OFF     : station only. The board is a client of the home router, so it
+ *           cannot see or disconnect the phones around it.
+ * FALLBACK: bring the setup AP up when joining the router keeps failing, and
+ *           stop it again once the station is connected.
+ * ALWAYS  : the AP stays up next to the station. Only then does the board see
+ *           the devices associated with it and may deauthenticate one.
+ */
+typedef enum {
+    PB_AP_OFF = 0,
+    PB_AP_FALLBACK = 1,
+    PB_AP_ALWAYS = 2,
+} pb_ap_mode_t;
+
+/* Clients the AP accepts at once. The wifi driver allows up to 10; the real
+ * limit is the socket budget, not this number. */
+#define PB_AP_MAX_CLIENTS_LIMIT 10
+/* Idle window for unseated connections, in minutes. 0 disables automatic
+ * eviction; manual kicks from the admin page keep working. */
+#define PB_IDLE_KICK_MAX_MINUTES 60
 /* Upper bound for one 底分 entry. Dou Dizhu multiplies the stake by the bid and
  * by the bomb/spring multiplier, so a runaway value inherited from a hand-made
  * POST would overflow int32 in the settlement maths. The admin page already
@@ -43,9 +64,13 @@ typedef struct {
     char wifi_ssid[33];
     char wifi_password[65];
     char hostname[33];
-    bool ap_fallback;          /* start a setup AP when the station fails */
+    /* Replaces the old `bool ap_fallback`. The JSON writer still emits
+     * ap_fallback for older clients, and the reader maps it back to a mode. */
+    pb_ap_mode_t ap_mode;
     char ap_ssid[33];
     char ap_password[65];
+    uint8_t ap_max_clients;    /* 1..PB_AP_MAX_CLIENTS_LIMIT, AP mode only */
+    uint8_t idle_kick_minutes; /* release an unseated socket after this long */
 
     /* Table defaults.
      *

@@ -72,8 +72,18 @@
   function fillConfig(cfg) {
     cfgCache = cfg;
     $('wifiSsid').value = cfg.wifi.ssid || '';
-    $('apFallback').checked = !!cfg.wifi.ap_fallback;
+    /* ap_mode is the current field; ap_fallback is only kept for older pages.
+     * A device that has never been reconfigured reports no ap_mode, so fall
+     * back to the boolean rather than silently showing "关闭". */
+    var mode = cfg.wifi.ap_mode;
+    if (mode === undefined || mode === null) {
+      mode = cfg.wifi.ap_fallback ? 1 : 0;
+    }
+    $('apMode').value = String(mode);
     $('apSsid').value = cfg.wifi.ap_ssid || '';
+    $('apMaxClients').value = cfg.wifi.ap_max_clients || 8;
+    $('idleKickMinutes').value = cfg.wifi.idle_kick_minutes === undefined
+      ? 5 : cfg.wifi.idle_kick_minutes;
     $('maxRooms').value = String(cfg.table.max_rooms || 2);
     $('turnSeconds').value = cfg.table.turn_seconds || 30;
 
@@ -156,8 +166,10 @@
       wifi: {
         ssid: $('wifiSsid').value.trim(),
         hostname: cfg.wifi.hostname,
-        ap_fallback: $('apFallback').checked,
-        ap_ssid: $('apSsid').value.trim()
+        ap_mode: +$('apMode').value,
+        ap_ssid: $('apSsid').value.trim(),
+        ap_max_clients: +$('apMaxClients').value,
+        idle_kick_minutes: +$('idleKickMinutes').value
       },
       table: {
         game_stakes: gameStakes,
@@ -220,6 +232,132 @@
       ul.innerHTML = '';
       toast('扫描失败：' + e.message);
     });
+  }
+
+  // ------------------------------------------------------------ devices ----
+  /* State labels come from pb_clients.c: slot_state() maps the joined fields to
+   * one of seated / playing / browsing / wifi. "wifi" means the phone is on our
+   * hotspot but holds no socket at all - the squatter this page exists for. */
+  var DEV_STATE = {
+    seated: '已入座',
+    playing: '游戏中',
+    browsing: '浏览中',
+    wifi: '仅连着热点'
+  };
+
+  function fmtDuration(sec) {
+    if (sec === undefined || sec === null || sec < 0) { return '-'; }
+    if (sec < 60) { return sec + ' 秒'; }
+    var m = Math.floor(sec / 60);
+    if (m < 60) { return m + ' 分钟'; }
+    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
+  }
+
+  function refreshClients() {
+    api('/api/clients').then(function (data) {
+      var kv = $('clientsKv');
+      kv.innerHTML = '';
+      var rows = [
+        ['连接占用', (data.live || 0) + ' / ' + (data.slots || 0) + '　（服务器 socket ' +
+          (data.sockets || 0) + ' 个）'],
+        ['已入座', data.seated || 0],
+        ['仅连热点未进入游戏', data.apOnly || 0],
+        ['热点状态', data.apActive ? '已开启' : '未开启（只连路由器，无法踢掉 WiFi）'],
+        ['自动断开的空闲时长', data.idleMinutes ? data.idleMinutes + ' 分钟' : '已关闭（仅手动）'],
+        ['拉黑中的设备', data.blocked || 0]
+      ];
+      rows.forEach(function (r) {
+        var dt = document.createElement('dt');
+        dt.textContent = r[0];
+        var dd = document.createElement('dd');
+        dd.textContent = String(r[1]);
+        kv.appendChild(dt);
+        kv.appendChild(dd);
+      });
+
+      var ul = $('deviceList');
+      ul.innerHTML = '';
+      var list = data.clients || [];
+      if (!list.length) {
+        ul.innerHTML = '<li class="empty">当前没有设备</li>';
+        return;
+      }
+      list.forEach(function (c) {
+        var li = document.createElement('li');
+        li.className = 'device ' + (c.state || 'wifi');
+
+        var main = document.createElement('div');
+        main.className = 'dev-main';
+        var who = document.createElement('div');
+        who.className = 'dev-name';
+        who.textContent = c.name ? c.name : (c.ip || '未知设备');
+        var meta = document.createElement('div');
+        meta.className = 'dev-meta';
+        var bits = [];
+        if (c.ip) { bits.push(c.ip); }
+        if (c.mac) { bits.push(c.mac); }
+        if (c.rssi) { bits.push(c.rssi + ' dBm'); }
+        meta.textContent = bits.join(' · ');
+        main.appendChild(who);
+        main.appendChild(meta);
+
+        var side = document.createElement('div');
+        side.className = 'dev-side';
+        var tag = document.createElement('span');
+        tag.className = 'tag ' + (c.state || 'wifi');
+        tag.textContent = DEV_STATE[c.state] || c.state || '未知';
+        side.appendChild(tag);
+        var idle = document.createElement('span');
+        idle.className = 'dev-idle';
+        /* The clock only matters for a connection the policy may release; a
+         * seated player is exempt, so showing "空闲 40 分钟" next to them would
+         * only invite a mistaken kick. */
+        idle.textContent = c.seated ? '不受空闲限制' : '空闲 ' + fmtDuration(c.idleSec);
+        side.appendChild(idle);
+
+        var btn = document.createElement('button');
+        btn.className = 'btn danger small';
+        btn.textContent = '踢下线';
+        btn.onclick = function () { kickDevice(c); };
+        side.appendChild(btn);
+
+        li.appendChild(main);
+        li.appendChild(side);
+        ul.appendChild(li);
+      });
+    }).catch(function (e) { toast('读取在线设备失败：' + e.message); });
+  }
+
+  function kickDevice(c) {
+    var who = c.name ? c.name : (c.ip || c.mac || '该设备');
+    var msg = '确定把「' + who + '」踢下线？';
+    if (c.deauthable) {
+      msg += '\n\n它连着本机热点，会被断开并拒绝重连 2 分钟，这段时间内无法自行回连。';
+    } else {
+      msg += '\n\n它连的是路由器，本机只能断开它的连接，手机可能立刻自行重连。';
+    }
+    if (!confirm(msg)) { return; }
+    api('/api/clients/kick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: c.id, blockSeconds: 120 })
+    }).then(function (data) {
+      toast((data && data.message) || '已断开');
+      refreshClients();
+      refreshStatus();
+    }).catch(function (e) { toast('踢人失败：' + e.message); });
+  }
+
+  function releaseIdle() {
+    api('/api/clients/release', { method: 'POST' })
+      .then(function (data) {
+        var n = (data && data.closed) || 0;
+        $('clientsHint').textContent = n ? ('已断开 ' + n + ' 个空闲连接') : '没有需要清理的连接';
+        toast(n ? ('已清理 ' + n + ' 个空闲连接') : '没有空闲连接');
+        refreshClients();
+        refreshStatus();
+      })
+      .catch(function (e) { toast('清理失败：' + e.message); });
   }
 
   // ---------------------------------------------------------------- ota ----
@@ -318,6 +456,8 @@
 
     $('btnStatusRefresh').onclick = refreshStatus;
     $('btnScan').onclick = scanWifi;
+    $('btnClientsRefresh').onclick = refreshClients;
+    $('btnReleaseIdle').onclick = releaseIdle;
     $('btnRecordRefresh').onclick = loadRecordNames;
     $('btnClearPlayer').onclick = clearPlayerRecords;
     $('btnClearAll').onclick = clearAllRecords;
@@ -350,4 +490,9 @@
   loadConfig();
   loadRecordNames();
   setInterval(refreshStatus, 10000);
+  /* The device table drives a destructive action, so it is polled a little
+   * faster than the status block: a stale "仅连着热点" row would let an admin
+   * kick a device that has since started playing. */
+  refreshClients();
+  setInterval(refreshClients, 5000);
 })();

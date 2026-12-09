@@ -16,6 +16,7 @@
 #include "pb/jsonp.h"
 #include "pb/records.h"
 #include "pb_ota.h"
+#include "pb_clients.h"
 #include "pb_storage.h"
 #include "pb_wifi.h"
 #include "pb_ws.h"
@@ -46,6 +47,9 @@ void pb_http_schedule_reboot(int delay_ms)
 
 static esp_err_t send_json(httpd_req_t *req, const char *json, const char *status)
 {
+    /* Every API response marks its socket as active, which is what keeps an
+     * admin page that is being used from ever looking idle. */
+    pb_clients_touch(httpd_req_to_sockfd(req));
     httpd_resp_set_status(req, status ? status : "200 OK");
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -234,14 +238,27 @@ static esp_err_t api_config_post(httpd_req_t *req)
         ESP_LOGW(TAG, "config values were clamped into range");
     }
 
+    /* Any change to the radio settings has to reach the driver, not just the
+     * credentials: switching the AP mode or its client limit from the admin
+     * page must take effect without a reboot. pb_wifi_apply() compares the old
+     * values itself, so calling it unconditionally would be correct but would
+     * also churn the station link on every unrelated save. */
     bool wifi_changed = strcmp(next.wifi_ssid, s_cfg->wifi_ssid) != 0 ||
-                        strcmp(next.wifi_password, s_cfg->wifi_password) != 0;
+                        strcmp(next.wifi_password, s_cfg->wifi_password) != 0 ||
+                        next.ap_mode != s_cfg->ap_mode ||
+                        next.ap_max_clients != s_cfg->ap_max_clients ||
+                        strcmp(next.ap_ssid, s_cfg->ap_ssid) != 0 ||
+                        strcmp(next.ap_password, s_cfg->ap_password) != 0;
     *s_cfg = next;
     pb_storage_save_config(s_cfg);
 
     pb_ws_lock();
     pb_lobby_apply_config(s_lobby, s_cfg);
     pb_ws_unlock();
+
+    /* The idle window is a policy field, so a save has to reach the table that
+     * enforces it even when no Wi-Fi setting changed. */
+    pb_clients_apply_config(s_cfg);
 
     if (wifi_changed) {
         pb_wifi_apply(s_cfg);
@@ -466,6 +483,87 @@ static esp_err_t api_factory_reset(httpd_req_t *req)
 }
 
 /* --------------------------------------------------------------------------
+ * online devices
+ * -------------------------------------------------------------------------- */
+
+/* GET /api/clients - the joined device table (see pb_clients.h). */
+static esp_err_t api_clients(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    /* Not on the stack: the httpd task runs on 8 KiB, and a full 16-entry table
+     * needs ~4 KiB of JSON. One static buffer is safe because requests are
+     * served one at a time by that task. */
+    static char json[6144];
+    pb_clients_json(json, sizeof(json));
+    return send_json(req, json, "200 OK");
+}
+
+/* POST /api/clients/kick {"id":"mac:aa:bb:..","blockSeconds":120}
+ *
+ * `blockSeconds` is optional; 0 lets the device come straight back, which is
+ * only useful for testing - a phone that remembers the network reassociates in
+ * seconds, so a kick without a block looks like nothing happened. */
+static esp_err_t api_clients_kick(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    int n = read_body(req, s_buf, sizeof(s_buf));
+    if (n <= 0) {
+        return send_error(req, "400 Bad Request", "请求体为空或过大");
+    }
+    static pb_jsonp_pool_t pool;
+    pb_jsonp_value_t *root = pb_jsonp_parse(&pool, s_buf);
+    if (!root || root->type != PB_JSONP_OBJECT) {
+        return send_error(req, "400 Bad Request", "请求体不是合法 JSON 对象");
+    }
+    const char *id = pb_jsonp_get_str(root, "id", NULL);
+    if (!id || !id[0]) {
+        return send_error(req, "400 Bad Request", "缺少 id 字段");
+    }
+    int block = (int)pb_jsonp_get_int(root, "blockSeconds", (long long)PB_CLIENT_KICK_BLOCK_SECONDS);
+    if (block < 0) {
+        block = 0;
+    }
+    if (block > 3600) {
+        block = 3600;
+    }
+    /* Never close the admin page's own socket: the caller would not see the
+     * result of the action they just took. */
+    const bool ok = pb_clients_kick(id, httpd_req_to_sockfd(req), (uint32_t)block);
+
+    char json[320];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, ok);
+    pb_json_key(&j, "message");
+    if (ok) {
+        pb_json_str(&j, block > 0 ? "已断线，并在拉黑窗口内拒绝重连" : "已断开该设备");
+    } else {
+        pb_json_str(&j, "找不到该设备，或它已经离线");
+    }
+    pb_json_obj_close(&j);
+    return send_json(req, json, ok ? "200 OK" : "404 Not Found");
+}
+
+/* POST /api/clients/release - run the idle policy once, now. */
+static esp_err_t api_clients_release(httpd_req_t *req)
+{
+    REQUIRE_ADMIN(req);
+    const int closed = pb_clients_release_idle();
+    char json[256];
+    pb_json_t j;
+    pb_json_init(&j, json, sizeof(json));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "ok");
+    pb_json_bool(&j, true);
+    pb_json_key(&j, "closed");
+    pb_json_int(&j, closed);
+    pb_json_obj_close(&j);
+    return send_json(req, json, "200 OK");
+}
+
+/* --------------------------------------------------------------------------
  * static web client
  * -------------------------------------------------------------------------- */
 
@@ -528,7 +626,13 @@ esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
      * (7) is too small for an 8-seat table. */
     config.max_open_sockets = 13;
     config.backlog_conn = 13;
-    config.lru_purge_enable = true;
+    /* LRU purge must stay off. When the socket table fills, esp_http_server
+     * closes the *least recently active* session - which is a player whose
+     * phone locked, not the browser tab that never joined a game. The client
+     * will then reconnect automatically, be purged again, and the table churns
+     * while the real player keeps losing their seat. pb_clients.* makes that
+     * decision instead, with a seated player never evicted. */
+    config.lru_purge_enable = false;
     config.stack_size = 8192;
     config.recv_wait_timeout = 10;
     config.send_wait_timeout = 10;
@@ -554,6 +658,9 @@ esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
         {.uri = "/api/records/names", .method = HTTP_GET, .handler = api_record_names},
         {.uri = "/api/records/clear", .method = HTTP_POST, .handler = api_records_clear},
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = api_wifi_scan},
+        {.uri = "/api/clients", .method = HTTP_GET, .handler = api_clients},
+        {.uri = "/api/clients/kick", .method = HTTP_POST, .handler = api_clients_kick},
+        {.uri = "/api/clients/release", .method = HTTP_POST, .handler = api_clients_release},
         {.uri = "/api/restart", .method = HTTP_POST, .handler = api_restart},
         {.uri = "/api/factory-reset", .method = HTTP_POST, .handler = api_factory_reset},
         {.uri = "/admin", .method = HTTP_GET, .handler = admin_handler},
@@ -571,6 +678,9 @@ esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "websocket register failed: %s", esp_err_to_name(err));
     }
+    /* The client table has to exist before the first request: open_fn and
+     * close_fn call into it from the httpd task. */
+    pb_clients_init(s_server, lobby, s_cfg, config.max_open_sockets);
     err = pb_ota_register(s_server, s_cfg);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "ota register failed: %s", esp_err_to_name(err));

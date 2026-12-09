@@ -54,6 +54,19 @@ void pb_ws_unlock(void);
 /* Number of clients currently connected (used by the status page). */
 int pb_ws_client_count(void);
 
+/* Resolve a socket to the lobby connection seated on it, read under the ws
+ * lock. The client table uses it to tell a seated player - whose phone may be
+ * asleep and must never be dropped - from a browser that merely holds a
+ * socket. */
+typedef struct {
+    bool found;              /* a lobby connection is registered on this socket */
+    uint8_t conn;            /* its lobby index, valid when found */
+    bool in_room;            /* it sits at a table, or its seat is being held */
+    char name[PB_NAME_MAX];  /* nickname, empty before hello */
+} pb_ws_peer_t;
+
+bool pb_ws_peer(int sockfd, pb_ws_peer_t *out);
+
 /* Broadcast a plain text notice to every connected socket (used by OTA and
  * reboot flows so players are not surprised by a restart). */
 void pb_ws_notice(const char *message);

@@ -14,6 +14,7 @@
 
 #include "pb/bot.h"
 #include "pb/cards.h"
+#include "pb/client.h"
 #include "pb/combo.h"
 #include "pb/config.h"
 #include "pb/doudizhu.h"
@@ -1695,6 +1696,63 @@ static void test_json(void)
     CHECK_EQ(c2.turn_seconds, 10);
     CHECK(strcmp(c2.wifi_ssid, "lab") == 0);
 
+    CASE("access point defaults and roundtrip");
+    pb_config_t ap_cfg;
+    pb_config_defaults(&ap_cfg);
+    CHECK_EQ(ap_cfg.ap_mode, PB_AP_FALLBACK);
+    CHECK_EQ(ap_cfg.ap_max_clients, 8);
+    CHECK_EQ(ap_cfg.idle_kick_minutes, 5);
+    ap_cfg.ap_mode = PB_AP_ALWAYS;
+    ap_cfg.ap_max_clients = 6;
+    ap_cfg.idle_kick_minutes = 0; /* 0 = automatic eviction off */
+    char ap_json[2048];
+    CHECK(pb_config_to_json(&ap_cfg, ap_json, sizeof(ap_json)) > 10);
+    CHECK(strstr(ap_json, "\"ap_mode\":2") != NULL);
+    CHECK(strstr(ap_json, "\"idle_kick_minutes\":0") != NULL);
+    pb_config_t ap_back;
+    pb_config_defaults(&ap_back);
+    CHECK(pb_config_from_json(&ap_back, ap_json));
+    CHECK_EQ(ap_back.ap_mode, PB_AP_ALWAYS);
+    CHECK_EQ(ap_back.ap_max_clients, 6);
+    CHECK_EQ(ap_back.idle_kick_minutes, 0);
+
+    CASE("a v2 config blob migrates through ap_fallback");
+    /* The old blob has no ap_mode, only the boolean. true meant "start the
+     * setup AP when the station fails", which is PB_AP_FALLBACK; false meant
+     * station only. Neither may turn into PB_AP_ALWAYS, which would silently
+     * start broadcasting a hotspot on an upgrade. */
+    {
+        pb_config_t legacy;
+        pb_config_defaults(&legacy);
+        legacy.ap_mode = PB_AP_OFF;
+        char v2_on[] = "{\"version\":2,\"wifi\":{\"ssid\":\"home\",\"ap_fallback\":true}}";
+        CHECK(pb_config_from_json(&legacy, v2_on));
+        CHECK_EQ(legacy.ap_mode, PB_AP_FALLBACK);
+        CHECK_EQ(legacy.version, PB_CONFIG_VERSION);
+
+        pb_config_t legacy_off;
+        pb_config_defaults(&legacy_off);
+        char v2_off[] = "{\"version\":2,\"wifi\":{\"ssid\":\"home\",\"ap_fallback\":false}}";
+        CHECK(pb_config_from_json(&legacy_off, v2_off));
+        CHECK_EQ(legacy_off.ap_mode, PB_AP_OFF);
+    }
+
+    CASE("access point and idle window are clamped");
+    pb_config_t ap_bad;
+    pb_config_defaults(&ap_bad);
+    ap_bad.ap_mode = (pb_ap_mode_t)99;
+    ap_bad.ap_max_clients = 0;
+    ap_bad.idle_kick_minutes = 250;
+    CHECK(pb_config_validate(&ap_bad));
+    CHECK_EQ(ap_bad.ap_mode, PB_AP_FALLBACK);
+    CHECK_EQ(ap_bad.ap_max_clients, 1);
+    CHECK_EQ(ap_bad.idle_kick_minutes, PB_IDLE_KICK_MAX_MINUTES);
+    /* a legal value is not "repaired" and reports no change */
+    ap_bad.ap_max_clients = PB_AP_MAX_CLIENTS_LIMIT;
+    ap_bad.idle_kick_minutes = 5;
+    CHECK(pb_config_validate(&ap_bad) == false);
+    CHECK_EQ(ap_bad.ap_max_clients, PB_AP_MAX_CLIENTS_LIMIT);
+
     CASE("config stake is capped");
     /* A hand-made POST can carry any number the JSON parser accepts. Dou Dizhu
      * multiplies the stake by the bid and the bomb/spring multiplier, so an
@@ -2155,6 +2213,243 @@ static void test_lobby_mahjong_switch(void)
 
 /* ------------------------------------------------------------------------- */
 
+/* Connection admission / eviction policy. The cases below encode the two
+ * mistakes that are expensive on the device: dropping a seated player, and
+ * preferring an idle player over a socket that never joined the game at all. */
+static void test_client_policy(void)
+{
+    CASE("idle timeout conversion and disable switch");
+    CHECK_EQ(pb_client_idle_ms(0), 0);
+    CHECK_EQ(pb_client_idle_ms(5), 5u * 60u * 1000u);
+    CHECK_EQ(pb_client_idle_ms(255), 255u * 60u * 1000u);
+
+    pb_client_t t[PB_CLIENT_MAX];
+    memset(t, 0, sizeof(t));
+    const uint32_t now = 100000u;
+    const uint32_t idle = pb_client_idle_ms(5);
+
+    CASE("a slot without a socket is never evicted");
+    t[0].used = true;
+    t[0].sockfd = -1;
+    t[0].last_activity_ms = 0;
+    CHECK(!pb_client_is_evictable(&t[0], now, idle));
+    t[0].used = false;
+    t[0].sockfd = 7;
+    CHECK(!pb_client_is_evictable(&t[0], now, idle));
+
+    CASE("a seated player is never evicted, however quiet");
+    t[0].used = true;
+    t[0].sockfd = 7;
+    t[0].seated = true;
+    t[0].last_activity_ms = now - idle * 10u;
+    CHECK(!pb_client_is_evictable(&t[0], now, idle));
+
+    CASE("an unseated socket becomes evictable only after the idle window");
+    t[0].seated = false;
+    t[0].last_activity_ms = now - (idle - 1u);
+    CHECK(!pb_client_is_evictable(&t[0], now, idle));
+    t[0].last_activity_ms = now - idle;
+    CHECK(pb_client_is_evictable(&t[0], now, idle));
+
+    CASE("disabling auto eviction keeps even a stale lurker");
+    t[0].last_activity_ms = now - idle * 100u;
+    CHECK(!pb_client_is_evictable(&t[0], now, 0));
+
+    CASE("the idle window wraps safely across a 32-bit millisecond clock");
+    t[0].last_activity_ms = 0xFFFFFF00u;      /* just before the wrap */
+    const uint32_t now_wrapped = 0x00000100u; /* 0x200 ms later (512 ms) */
+    CHECK(pb_client_is_evictable(&t[0], now_wrapped, 100u));
+    CHECK(!pb_client_is_evictable(&t[0], now_wrapped, 1000u));
+
+    CASE("a lurker is chosen before an idle player, even if newer");
+    memset(t, 0, sizeof(t));
+    /* index 0: opened /ws long ago (idle player) */
+    t[0].used = true;
+    t[0].sockfd = 3;
+    t[0].ws_attached = true;
+    t[0].last_activity_ms = now - idle * 4u;
+    /* index 1: never opened /ws, went quiet later than index 0 */
+    t[1].used = true;
+    t[1].sockfd = 4;
+    t[1].ws_attached = false;
+    t[1].last_activity_ms = now - idle * 2u;
+    pb_evict_pick_t pick = pb_client_pick_eviction(t, 2, now, idle);
+    CHECK_EQ(pick.index, 1);
+    CHECK_EQ(pick.kind, PB_EVICT_NO_WS);
+
+    CASE("within one class the oldest activity goes first");
+    t[1].ws_attached = true;
+    t[1].last_activity_ms = now - idle * 2u; /* newer than index 0 */
+    pick = pb_client_pick_eviction(t, 2, now, idle);
+    CHECK_EQ(pick.index, 0);
+    CHECK_EQ(pick.kind, PB_EVICT_IDLE);
+
+    CASE("a table that is entirely seated refuses rather than evicts");
+    for (int i = 0; i < 3; i++) {
+        t[i].used = true;
+        t[i].sockfd = 10 + i;
+        t[i].seated = true;
+        t[i].ws_attached = true;
+        t[i].last_activity_ms = now - idle * 4u;
+    }
+    pick = pb_client_pick_eviction(t, 3, now, idle);
+    CHECK_EQ(pick.index, -1);
+    CHECK_EQ(pick.kind, PB_EVICT_NONE);
+
+    CASE("no eviction when the idle window is disabled");
+    t[0].seated = false;
+    t[0].last_activity_ms = now - idle * 4u;
+    pick = pb_client_pick_eviction(t, 3, now, 0);
+    CHECK_EQ(pick.index, -1);
+
+    CASE("collect_idle lists lurkers first, then idle players, oldest first");
+    memset(t, 0, sizeof(t));
+    for (int i = 0; i < 4; i++) {
+        t[i].used = true;
+        t[i].sockfd = 20 + i;
+    }
+    /* 0: idle player, very old  1: active player (kept)  2: lurker  3: lurker older */
+    t[0].ws_attached = true;
+    t[0].last_activity_ms = now - idle * 9u;
+    t[1].ws_attached = true;
+    t[1].last_activity_ms = now - 10u; /* still inside the window */
+    t[2].ws_attached = false;
+    t[2].last_activity_ms = now - idle * 2u;
+    t[3].ws_attached = false;
+    t[3].last_activity_ms = now - idle * 6u;
+    int out[PB_CLIENT_MAX];
+    int n = pb_client_collect_idle(t, 4, now, idle, out, PB_CLIENT_MAX);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(out[0], 3); /* lurker, oldest */
+    CHECK_EQ(out[1], 2); /* lurker, newer */
+    CHECK_EQ(out[2], 0); /* idle player last */
+
+    CASE("collect_idle honours the capacity of its output array");
+    n = pb_client_collect_idle(t, 4, now, idle, out, 2);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(out[0], 3);
+
+    CASE("seated connections are counted apart from live sockets");
+    memset(t, 0, sizeof(t));
+    t[0].used = true;
+    t[0].sockfd = 30;
+    t[1].used = true;
+    t[1].sockfd = 31;
+    t[1].seated = true;
+    t[2].used = true;
+    t[2].sockfd = -1; /* freed, must not count */
+    t[3].used = true;
+    t[3].sockfd = 32;
+    t[3].seated = true;
+    CHECK_EQ(pb_client_count_live(t, 4), 3);
+    CHECK_EQ(pb_client_count_seated(t, 4), 2);
+
+    CASE("policy helpers tolerate an empty or oversized table");
+    CHECK_EQ(pb_client_count_live(NULL, 4), 0);
+    CHECK_EQ(pb_client_count_seated(t, 0), 0);
+    pick = pb_client_pick_eviction(NULL, 4, now, idle);
+    CHECK_EQ(pick.index, -1);
+    CHECK_EQ(pb_client_collect_idle(t, 4, now, idle, NULL, 4), 0);
+}
+
+/* The squatting case: a phone that joined the PartyBox Wi-Fi once, remembers
+ * it, reconnects by itself and never opens the game. It holds no socket, so the
+ * socket oriented policy above deliberately ignores it - these cases pin down
+ * the separate association oriented policy that does handle it. */
+static void test_client_ap_idle(void)
+{
+    const uint32_t now = 500000u;
+    const uint32_t idle = pb_client_idle_ms(5);
+    pb_client_t t[PB_CLIENT_MAX];
+    memset(t, 0, sizeof(t));
+
+    CASE("a device with neither socket nor association is not releasable");
+    t[0].used = true;
+    t[0].sockfd = -1;
+    t[0].ap_only = false;
+    t[0].assoc_ms = now - idle * 2u;
+    t[0].last_activity_ms = now - idle * 2u;
+    CHECK(!pb_client_ap_idle(&t[0], now, idle));
+
+    CASE("an AP-only association becomes releasable after the idle window");
+    t[0].ap_only = true;
+    t[0].last_activity_ms = now - (idle - 1u);
+    CHECK(!pb_client_ap_idle(&t[0], now, idle));
+    t[0].last_activity_ms = now - idle;
+    CHECK(pb_client_ap_idle(&t[0], now, idle));
+
+    CASE("an unknown association time never releases the device");
+    t[0].assoc_ms = 0;
+    CHECK(!pb_client_ap_idle(&t[0], now, idle));
+
+    CASE("a seated device is never dropped from the AP, even with no socket");
+    t[0].assoc_ms = now - idle * 3u;
+    t[0].seated = true;
+    CHECK(!pb_client_ap_idle(&t[0], now, idle));
+    t[0].seated = false;
+
+    CASE("disabling auto release also disables the AP-only pass");
+    CHECK(!pb_client_ap_idle(&t[0], now, 0));
+
+    CASE("a device that regained a socket is not an AP-only entry");
+    t[0].sockfd = 9;
+    CHECK(!pb_client_ap_idle(&t[0], now, idle));
+    t[0].sockfd = -1;
+
+    CASE("the AP-only window wraps across a 32-bit millisecond clock");
+    t[0].last_activity_ms = 0xFFFFFF00u;
+    CHECK(pb_client_ap_idle(&t[0], 0x00000100u, 100u));
+    CHECK(!pb_client_ap_idle(&t[0], 0x00000100u, 1000u));
+
+    CASE("collect_ap_idle orders the longest squatting association first");
+    memset(t, 0, sizeof(t));
+    for (int i = 0; i < 3; i++) {
+        t[i].used = true;
+        t[i].ap_only = true;
+        t[i].sockfd = -1;
+        t[i].assoc_ms = now - idle * 4u;
+    }
+    t[0].assoc_ms = now - idle * 4u; /* oldest association */
+    t[1].assoc_ms = now - idle * 2u;
+    t[2].assoc_ms = now - idle * 6u; /* oldest of all */
+    for (int i = 0; i < 3; i++) {
+        t[i].last_activity_ms = t[i].assoc_ms;
+    }
+    int out[PB_CLIENT_MAX];
+    int n = pb_client_collect_ap_idle(t, 3, now, idle, out, PB_CLIENT_MAX);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(out[0], 2);
+    CHECK_EQ(out[1], 0);
+    CHECK_EQ(out[2], 1);
+
+    CASE("collect_ap_idle honours the capacity of its output array");
+    n = pb_client_collect_ap_idle(t, 3, now, idle, out, 1);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(out[0], 2);
+
+    CASE("collect_ap_idle skips entries that are still inside the window");
+    t[2].last_activity_ms = now - 10u;
+    n = pb_client_collect_ap_idle(t, 3, now, idle, out, PB_CLIENT_MAX);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(out[0], 0);
+
+    CASE("ap-only counting ignores sockets and counts associations");
+    memset(t, 0, sizeof(t));
+    t[0].used = true;
+    t[0].sockfd = 5;
+    t[1].used = true;
+    t[1].sockfd = -1;
+    t[1].ap_only = true;
+    t[2].used = true;
+    t[2].sockfd = -1;
+    t[2].ap_only = true;
+    CHECK_EQ(pb_client_count_ap_only(t, 3), 2);
+    CHECK_EQ(pb_client_count_ap_only(NULL, 3), 0);
+    CHECK_EQ(pb_client_collect_ap_idle(t, 3, now, idle, NULL, 3), 0);
+}
+
+/* ------------------------------------------------------------------------- */
+
 int main(void)
 {
     /* Unbuffered output so a crash still shows which case was running. */
@@ -2193,6 +2488,10 @@ int main(void)
     test_lobby_robot_disabled();
     fprintf(stderr, "== test_lobby_mahjong_switch\n");
     test_lobby_mahjong_switch();
+    fprintf(stderr, "== test_client_policy\n");
+    test_client_policy();
+    fprintf(stderr, "== test_client_ap_idle\n");
+    test_client_ap_idle();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

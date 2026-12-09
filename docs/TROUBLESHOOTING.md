@@ -36,7 +36,7 @@ I (xxx) partybox: PartyBox ready: 2 rooms max, robots on
 
 ### 2.1 进入配网热点
 
-连续 8 次连接失败且 `ap_fallback = true` 时，会启动热点：
+连续 8 次连接失败且热点模式为「连不上路由器时开启」（`ap_mode = 1`）时，会启动热点：
 
 - SSID `PartyBox-Setup`，密码 `partybox`
 - 浏览器打开 `http://192.168.4.1/admin`

@@ -9,6 +9,7 @@ idf_component_register(
     SRCS
         "main.c"
         "pb_wifi.c"
+        "pb_clients.c"
         "pb_storage.c"
         "pb_ws.c"
         "pb_http.c"
