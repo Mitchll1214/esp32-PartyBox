@@ -12,6 +12,7 @@
 
 static void room_recount(pb_room_t *r);
 static void room_settle(pb_lobby_t *l, pb_room_t *r);
+static void send_result(pb_lobby_t *l, uint8_t conn, pb_room_t *r);
 
 static const char *room_state_name(pb_room_state_t s)
 {
@@ -205,7 +206,17 @@ uint8_t pb_lobby_reconnect(pb_lobby_t *l, const char *token, const char *name)
             seat->strikes = 0;
             seat->expire_ms = 0;
             copy_name(seat->name, sizeof(seat->name), c->name);
+            /* `result_sent` is per room, so a player who comes back to a table
+             * that settled while they were away gets the final scores from the
+             * game view but never the result frame: their screen stays on the
+             * table instead of showing who won. Remember whether the result had
+             * already gone out before sync() (which pushes it once, for
+             * everybody still seated) and resend it for this connection only. */
+            bool result_already_sent = (room->state == PB_ROOM_SETTLED) && room->result_sent;
             pb_lobby_sync(l, room->id);
+            if (result_already_sent) {
+                send_result(l, i, room);
+            }
         }
         return i;
     }
@@ -349,6 +360,26 @@ static void room_add_robot(pb_room_t *r, uint8_t seat)
     s->conn = 0xFF;
     snprintf(s->name, sizeof(s->name), "电脑%u", (unsigned)(seat + 1));
     r->robot_count++;
+}
+
+/* A robot takes over a seat whose human left mid-hand. The accumulated score
+ * and the name stay on the seat: the player was dealt in, the seat is still
+ * shown as theirs, and the hand's result belongs to that name. Wiping them
+ * (which a bare room_add_robot() does) reset the room total to zero and left
+ * the record naming "电脑2" instead of the player.
+ *
+ * `departed` marks the seat so the record does not call the player a robot,
+ * which would drop this hand's score from the leaderboard. */
+static void room_seat_to_robot(pb_room_t *r, uint8_t seat)
+{
+    pb_room_seat_t *s = &r->seat[seat];
+    int32_t keep_score = s->score;
+    char keep_name[PB_NAME_MAX];
+    copy_name(keep_name, sizeof(keep_name), s->name);
+    room_add_robot(r, seat);
+    s->score = keep_score;
+    copy_name(s->name, sizeof(s->name), keep_name);
+    s->departed = true;
 }
 
 static void room_remove_robots(pb_room_t *r)
@@ -920,17 +951,8 @@ void pb_lobby_leave_room(pb_lobby_t *l, uint8_t conn)
 
     if (r->state == PB_ROOM_PLAYING) {
         /* Leaving mid-hand: a robot takes over the seat so the others can
-         * finish the hand; the score stays with the seat. `departed` keeps the
-         * seat from being written into the record as a robot, which would drop
-         * this hand's score from the leaderboard even though the player was
-         * dealt in and the seat still shows their name. */
-        uint32_t keep_score = (uint32_t)r->seat[seat].score;
-        char keep_name[PB_NAME_MAX];
-        copy_name(keep_name, sizeof(keep_name), r->seat[seat].name);
-        room_add_robot(r, seat);
-        r->seat[seat].score = (int32_t)keep_score;
-        copy_name(r->seat[seat].name, sizeof(r->seat[seat].name), keep_name);
-        r->seat[seat].departed = true;
+         * finish the hand; the score and the name stay with the seat. */
+        room_seat_to_robot(r, seat);
     } else {
         memset(&r->seat[seat], 0, sizeof(r->seat[seat]));
     }
@@ -1094,6 +1116,7 @@ bool pb_lobby_start(pb_lobby_t *l, uint8_t conn, const char **err)
     r->state = PB_ROOM_CONFIRM_ROBOTS;
     r->confirm_yes = 0;
     r->confirm_no = 0;
+    r->confirm_mask = 0;
     /* Start the window now so the first "room" frame already carries a useful
      * countdown. The absolute deadline is re-anchored at the first tick because
      * before that `now_ms` is only the caller's staging clock, not the device
@@ -1131,6 +1154,13 @@ bool pb_lobby_vote_robots(pb_lobby_t *l, uint8_t conn, bool accept, const char *
         }
         return false;
     }
+    /* One vote per seat. Counting presses instead let a single player fill the
+     * quota on their own and start the hand while the others never answered. */
+    uint8_t bit = (uint8_t)(1u << seat);
+    if (r->confirm_mask & bit) {
+        return true; /* already counted; the repeat changes nothing */
+    }
+    r->confirm_mask |= bit;
     if (accept) {
         r->confirm_yes++;
     } else {
@@ -1355,8 +1385,10 @@ void pb_lobby_tick(pb_lobby_t *l, uint64_t now_ms)
             }
             seat->expire_ms = 0;
             if (r->state == PB_ROOM_PLAYING) {
-                /* The hand continues with a robot in that seat. */
-                room_add_robot(r, s);
+                /* The hand continues with a robot in that seat. The score and
+                 * the name stay: the player was dealt in, and a bare
+                 * room_add_robot() here used to wipe the room total to zero. */
+                room_seat_to_robot(r, s);
             } else {
                 memset(seat, 0, sizeof(*seat));
             }

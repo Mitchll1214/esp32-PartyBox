@@ -929,7 +929,7 @@ CC=gcc sh tools/host_test.sh
 == host test build (cc)
 == running
 ...
-2247 passed, 0 failed
+2292 passed, 0 failed
 ```
 
 脚本把中间产物写到 `$TMPDIR/pb_host_test`，不污染仓库。

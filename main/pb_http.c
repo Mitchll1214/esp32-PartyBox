@@ -138,14 +138,17 @@ static esp_err_t api_status(httpd_req_t *req)
     if (!pb_ws_lock()) {
         return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
     }
-    char rooms[2048];
+    /* Not on the stack: rooms + stats + json come to ~9 KiB, and the httpd
+     * task runs on 8 KiB. The single httpd task serves one request at a time,
+     * so one set of static buffers is safe (same reason as api_clients). */
+    static char rooms[2048];
     pb_lobby_rooms_json(s_lobby, rooms, sizeof(rooms));
-    char stats[1024];
+    static char stats[1024];
     pb_lobby_stats_json(s_lobby, stats, sizeof(stats));
     int clients = pb_ws_client_count();
     pb_ws_unlock();
 
-    char json[6144];
+    static char json[6144];
     pb_json_t j;
     pb_json_init(&j, json, sizeof(json));
     pb_json_obj_open(&j);

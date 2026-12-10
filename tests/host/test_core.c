@@ -3118,6 +3118,154 @@ static void test_lobby_stake_snap(void)
 
 /* ------------------------------------------------------------------------- */
 
+/* A seat whose reconnect window runs out mid-hand is handed to a robot, but the
+ * room total and the name belong to the player. The tick path used to call
+ * room_add_robot() straight, which memset the seat: a dropped phone came back
+ * to a score of zero, and the record named "电脑2" instead of the player. */
+static void test_lobby_expire_keeps_seat(void)
+{
+    CASE("an expired seat keeps its score and name");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = false;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    uint8_t a = pb_lobby_connect(&lobby, "amy", NULL);
+    uint8_t b = pb_lobby_connect(&lobby, "ben", NULL);
+    uint8_t c = pb_lobby_connect(&lobby, "cid", NULL);
+    CHECK(a < PB_MAX_CONNS && b < PB_MAX_CONNS && c < PB_MAX_CONNS);
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK(pb_lobby_join_room(&lobby, b, room, NULL));
+    CHECK(pb_lobby_join_room(&lobby, c, room, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, b, true, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, c, true, NULL));
+    CHECK(pb_lobby_start(&lobby, a, NULL));
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+
+    uint8_t seat_c = lobby.conns[c].seat;
+    /* The table has been played for a few hands already. */
+    lobby.rooms[room].seat[seat_c].score = 1234;
+
+    pb_lobby_disconnect(&lobby, c);
+    CHECK(lobby.rooms[room].seat[seat_c].expire_ms > 0);
+
+    pb_lobby_tick(&lobby, 1000 + PB_RECONNECT_WINDOW_MS + 2000);
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+    CHECK(lobby.rooms[room].seat[seat_c].robot);    /* a robot plays the hand on */
+    CHECK_EQ(lobby.rooms[room].seat[seat_c].score, 1234);
+    CHECK(strcmp(lobby.rooms[room].seat[seat_c].name, "cid") == 0);
+    CHECK(lobby.rooms[room].seat[seat_c].departed);
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* One player pressing "agree" twice must not fill the robot confirmation. The
+ * count used to add up presses, so a single player could start the hand while
+ * the other humans had never answered. */
+static void test_lobby_vote_once(void)
+{
+    CASE("a repeat vote is not counted twice");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = true;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    uint8_t a = pb_lobby_connect(&lobby, "amy", NULL);
+    uint8_t b = pb_lobby_connect(&lobby, "ben", NULL);
+    CHECK(a < PB_MAX_CONNS && b < PB_MAX_CONNS);
+    /* Two humans on a three seat table: one robot is needed, so both must
+     * answer before the hand can start. */
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK(pb_lobby_join_room(&lobby, b, room, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, b, true, NULL));
+
+    const char *err = NULL;
+    CHECK(pb_lobby_start(&lobby, a, &err));
+    CHECK(lobby.rooms[room].state == PB_ROOM_CONFIRM_ROBOTS);
+
+    CHECK(pb_lobby_vote_robots(&lobby, a, true, &err));
+    CHECK_EQ(lobby.rooms[room].confirm_yes, 1);
+    /* ben has not answered, so the hand must not start yet. */
+    CHECK(lobby.rooms[room].state == PB_ROOM_CONFIRM_ROBOTS);
+
+    /* The same player again: accepted, but it changes nothing. */
+    CHECK(pb_lobby_vote_robots(&lobby, a, true, &err));
+    CHECK_EQ(lobby.rooms[room].confirm_yes, 1);
+    CHECK(lobby.rooms[room].state == PB_ROOM_CONFIRM_ROBOTS);
+
+    CHECK(pb_lobby_vote_robots(&lobby, b, true, &err));
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+    CHECK_EQ(lobby.rooms[room].robot_count, 1);
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* A player who comes back to a table that settled while they were away must
+ * still see the result. `result_sent` is per room, so the frame was pushed once
+ * only, to the seats that happened to be online at that moment. */
+static void test_lobby_reconnect_result(void)
+{
+    CASE("reconnect after settlement resends the result");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = false;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    uint8_t a = pb_lobby_connect(&lobby, "amy", NULL);
+    uint8_t b = pb_lobby_connect(&lobby, "ben", NULL);
+    uint8_t c = pb_lobby_connect(&lobby, "cid", NULL);
+    CHECK(a < PB_MAX_CONNS && b < PB_MAX_CONNS && c < PB_MAX_CONNS);
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK(pb_lobby_join_room(&lobby, b, room, NULL));
+    CHECK(pb_lobby_join_room(&lobby, c, room, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, b, true, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, c, true, NULL));
+    CHECK(pb_lobby_start(&lobby, a, NULL));
+
+    /* Nobody acts: the tick loop autoplays the hand out and settles it. */
+    uint64_t now = 1000;
+    int guard = 0;
+    while (lobby.rooms[room].state == PB_ROOM_PLAYING && guard++ < 4000) {
+        now += 500;
+        pb_lobby_tick(&lobby, now);
+    }
+    CHECK(lobby.rooms[room].state == PB_ROOM_SETTLED);
+    CHECK(lobby.rooms[room].result_sent);
+
+    /* cid drops after the result has already gone out, then comes back. */
+    char token[PB_TOKEN_MAX];
+    snprintf(token, sizeof(token), "%s", lobby.conns[c].token);
+    pb_lobby_disconnect(&lobby, c);
+    fake_reset(&net); /* forget everything sent before the reconnect */
+
+    uint8_t again = pb_lobby_connect(&lobby, "cid", token);
+    CHECK(again < PB_MAX_CONNS);
+    CHECK_EQ(again, c);
+    CHECK(has_msg(&net, again, "\"t\":\"result\""));
+    /* ... and it is a real result, not an empty frame. */
+    CHECK(has_msg(&net, again, "\"place\""));
+}
+
+/* ------------------------------------------------------------------------- */
+
 static void test_client_policy(void)
 {
     CASE("idle timeout conversion and disable switch");
@@ -3400,6 +3548,12 @@ int main(void)
     test_lobby_mahjong_switch();
     fprintf(stderr, "== test_lobby_stake_snap\n");
     test_lobby_stake_snap();
+    fprintf(stderr, "== test_lobby_expire_keeps_seat\n");
+    test_lobby_expire_keeps_seat();
+    fprintf(stderr, "== test_lobby_vote_once\n");
+    test_lobby_vote_once();
+    fprintf(stderr, "== test_lobby_reconnect_result\n");
+    test_lobby_reconnect_result();
     fprintf(stderr, "== test_client_policy\n");
     test_client_policy();
     fprintf(stderr, "== test_client_ap_idle\n");

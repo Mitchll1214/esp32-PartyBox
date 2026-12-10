@@ -104,6 +104,9 @@ typedef struct {
     uint8_t ready_count;
     uint8_t confirm_yes;
     uint8_t confirm_no;
+    uint8_t confirm_mask;  /* one bit per seat that already answered, so a
+                            * player pressing "agree" twice cannot fill the
+                            * count on their own */
     uint64_t confirm_deadline_ms;
     bool confirm_armed;    /* deadline still needs anchoring at the first tick */
     uint64_t turn_deadline_ms;
