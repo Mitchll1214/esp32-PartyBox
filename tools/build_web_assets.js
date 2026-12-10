@@ -2,11 +2,18 @@
 /*
  * Embed the web client into the firmware.
  *
- *   node tools/build_web_assets.js
+ *   node tools/build_web_assets.js            # (re)generate main/web_assets.c
+ *   node tools/build_web_assets.js --check    # verify the committed file is current
  *
  * Reads main/web/* and writes main/web_assets.c (committed, so a plain
  * `idf.py build` works on a machine without Node). Text assets are gzipped to
  * keep the image small; the HTTP layer sets Content-Encoding accordingly.
+ *
+ * --check decodes the arrays in the committed web_assets.c and compares them
+ * with the current sources byte for byte. It deliberately does not compare the
+ * generated file to a fresh run: zlib output differs between zlib builds
+ * (Node version, distro), so a byte diff would fail on CI even when nothing
+ * changed. What has to match is the decompressed content.
  */
 'use strict';
 
@@ -44,7 +51,108 @@ function bytesLiteral(buf, indent) {
   return lines.join(',\n');
 }
 
+// Parse the committed web_assets.c back into byte arrays and table rows.
+function parseCommitted(text) {
+  const arrays = new Map();
+  const arrayRe = /static const uint8_t (asset_[A-Za-z0-9_]+)\[\] = \{([\s\S]*?)\};/g;
+  let m;
+  while ((m = arrayRe.exec(text)) !== null) {
+    const bytes = m[2].match(/0x[0-9a-fA-F]{2}/g) || [];
+    arrays.set(m[1], Buffer.from(bytes.map((h) => parseInt(h, 16))));
+  }
+  const rows = [];
+  const rowRe = /\{"\/([^"]+)",\s*(asset_[A-Za-z0-9_]+),\s*sizeof\(asset_[A-Za-z0-9_]+\)\s*,\s*"([^"]*)",\s*(\d+),\s*(\d+)\}/g;
+  while ((m = rowRe.exec(text)) !== null) {
+    rows.push({ name: m[1], symbol: m[2], mime: m[3], gzip: Number(m[4]), cache: Number(m[5]) });
+  }
+  return { arrays, rows };
+}
+
+// First differing byte, for a message that points at the actual content.
+function describeDiff(expected, actual) {
+  const n = Math.min(expected.length, actual.length);
+  let i = 0;
+  while (i < n && expected[i] === actual[i]) i++;
+  const only = expected
+    .toString('utf8')
+    .split('\r\n')
+    .join('\n') === actual.toString('utf8').split('\r\n').join('\n')
+    ? ' (files differ only in line endings — check out with LF and regenerate)'
+    : '';
+  if (i === n) {
+    return `length ${expected.length} vs ${actual.length}${only}`;
+  }
+  return `first difference at byte ${i}${only}`;
+}
+
+function check() {
+  if (!fs.existsSync(OUT_C)) {
+    console.error(`error: ${path.relative(ROOT, OUT_C)} is missing`);
+    return 1;
+  }
+  const { arrays, rows } = parseCommitted(fs.readFileSync(OUT_C, 'utf8'));
+  const problems = [];
+  const known = new Set();
+
+  for (const a of ASSETS) {
+    known.add(a.name);
+    const row = rows.find((r) => r.name === a.name);
+    if (!row) {
+      problems.push(`${a.name}: not listed in s_assets`);
+      continue;
+    }
+    const data = arrays.get(row.symbol);
+    if (data === undefined) {
+      problems.push(`${a.name}: byte array ${row.symbol} not found`);
+      continue;
+    }
+    let content = data;
+    if (row.gzip) {
+      try {
+        content = zlib.gunzipSync(data);
+      } catch (e) {
+        problems.push(`${a.name}: gzip data does not decompress (${e.message})`);
+        continue;
+      }
+    }
+    const raw = fs.readFileSync(path.join(WEB, a.file));
+    if (!content.equals(raw)) {
+      problems.push(
+        `${a.name}: embedded copy is stale — ${describeDiff(raw, content)}`
+      );
+    }
+    if (row.mime !== a.mime) {
+      problems.push(`${a.name}: mime "${row.mime}" should be "${a.mime}"`);
+    }
+    if (row.cache !== a.cache) {
+      problems.push(`${a.name}: cache ${row.cache} should be ${a.cache}`);
+    }
+  }
+
+  for (const row of rows) {
+    if (!known.has(row.name)) {
+      problems.push(`${row.name}: in s_assets but not a known web asset (stale entry)`);
+    }
+  }
+
+  if (problems.length) {
+    console.error(`error: ${path.relative(ROOT, OUT_C)} is out of date`);
+    for (const p of problems) console.error('  ' + p);
+    console.error('\nrun `node tools/build_web_assets.js` and commit the result');
+    return 1;
+  }
+  console.log(`${path.relative(ROOT, OUT_C)} is up to date (${ASSETS.length} assets checked)`);
+  return 0;
+}
+
 function main() {
+  if (process.argv.includes('--check')) {
+    process.exit(check());
+  }
+  if (process.argv.length > 2) {
+    console.error('usage: node tools/build_web_assets.js [--check]');
+    process.exit(2);
+  }
   const entries = [];
   for (const a of ASSETS) {
     const src = path.join(WEB, a.file);

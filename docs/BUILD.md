@@ -728,7 +728,7 @@ curl -X POST http://192.168.1.42/api/ota \
 
 | 阶段 | 内容 |
 |------|------|
-| 前置检查 | 跑 `tools/host_test.sh`；重新生成前端资源并确认 `main/web_assets.c` 与 `main/web/` 一致 |
+| 前置检查 | 跑 `tools/host_test.sh`；`node tools/build_web_assets.js --check` 确认 `main/web_assets.c` 与 `main/web/` 内容一致 |
 | 构建 | `idf.py -DPROJECT_VER=v<版本> set-target esp32s3` + `build`，镜像超过 2 MB 直接失败 |
 | 打包 | 生成 `partybox-<版本>.bin`、`partybox-<版本>-full.bin`、`SHA256SUMS.txt` |
 | 发布 | 打 tag → 推送 → 创建 GitHub Release 并附上三个文件 |
@@ -852,6 +852,9 @@ node tools/build_web_assets.js     # 需要 Node.js 16+
 idf.py build
 ```
 
+改完可以先用 `node tools/build_web_assets.js --check` 确认内嵌数据和源码同步，
+它会指出哪个文件过期、差在第几个字节。
+
 ### 11.10 想回到出厂状态
 
 ```bash
@@ -910,6 +913,16 @@ idf.py build
 3. 生成 `main/web_assets.c` / `main/web_assets.h`（C 字节数组 + 资源表）。
 
 提交时把生成的 `web_assets.c` 一起提交，别人没有 Node 也能直接构建。
+
+加了 `--check` 就只校验、不写文件：它把已提交的字节数组解压后和 `main/web/`
+逐字节比对，过期时报出是哪个文件、差在哪。**不要**用「重新生成 + `git diff`」
+判断是否同步 —— 不同 Node / zlib 版本压出的 gzip 流本来就不同，那样会误报。
+发布工作流用的也是 `--check`。
+
+```bash
+node tools/build_web_assets.js --check
+# main/web_assets.c is up to date (6 assets checked)
+```
 
 ---
 

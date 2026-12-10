@@ -63,6 +63,9 @@ I (xxx) partybox: PartyBox ready: 2 rooms max, robots on
 | 页面结构正常但无样式 | gzip 头与内容不符 | 重新生成 `web_assets.c` 并重编 |
 | `/admin` 404 | 同上 | 同上 |
 
+> 怀疑内嵌资源过期时，先跑 `node tools/build_web_assets.js --check`：它解压已提交的
+> 数据与 `main/web/` 比对，能直接指出是哪个文件不一致（不需要重新生成）。
+
 > 前端没有任何外链，断网也能正常显示。若样式/脚本缺失，一定是资源打包问题，而不是网络问题。
 
 ## 4. WebSocket 连不上 / 一直「连接中」

@@ -62,14 +62,10 @@ jobs:
         run: sh tools/host_test.sh
 
       - name: 前端资源与源码同步
-        run: |
-          set -euo pipefail
-          node tools/build_web_assets.js
-          if ! git diff --quiet -- main/web_assets.c; then
-            echo "::error title=web_assets.c 未同步::main/web 改过但没有重新生成内嵌资源。本地执行 node tools/build_web_assets.js 并提交结果后重试。"
-            git --no-pager diff --stat -- main/web_assets.c
-            exit 1
-          fi
+        # 只解码已提交的 web_assets.c 并与 main/web/ 比对内容，不比较 gzip 字节：
+        # 不同 zlib 版本（Node 版本、发行版）压出的流不同，回压再 diff 会在 CI 上
+        # 误报，即使一个字节都没改。
+        run: node tools/build_web_assets.js --check
 
   build:
     name: 构建固件
