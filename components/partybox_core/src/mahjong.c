@@ -536,9 +536,13 @@ static void mj_add_win(pb_mj_t *g, uint8_t seat, uint8_t kind, uint8_t from, boo
 
     const int32_t unit = (int32_t)g->cfg.base_score * (int32_t)fan;
     if (zimo) {
+        /* 血战到底: a seat that already hu'd stops drawing and discarding but
+         * stays at the table, so it still pays the self draw. Filtering on
+         * mj_live() here made the winner collect from fewer seats than the
+         * table holds and left the totals short. */
         int32_t total = 0;
         for (uint8_t s = 0; s < g->seats; s++) {
-            if (s == seat || !mj_live(g, s)) {
+            if (s == seat) {
                 continue;
             }
             g->score_delta[s] -= unit;
@@ -707,6 +711,16 @@ static bool mj_discard(pb_mj_t *g, uint8_t seat, const pb_tiles_t *tiles, const 
     if (kind == 0xFF || g->hands[seat].count[kind] == 0) {
         if (reason) {
             *reason = "discard exactly one tile in hand";
+        }
+        return false;
+    }
+    /* Dingque is compulsory: while the hand still holds tiles of the missing
+     * suit, only those may go out. Without this a seat could keep its missing
+     * suit for the whole round and the dingque would mean nothing. */
+    uint8_t que = g->dingque[seat];
+    if (que <= 2 && pb_mj_kind_suit(kind) != que && mj_has_que_tile(g, seat, 0xFF)) {
+        if (reason) {
+            *reason = "must discard the missing suit first";
         }
         return false;
     }

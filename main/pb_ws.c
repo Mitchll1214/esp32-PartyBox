@@ -12,6 +12,7 @@
 #include "pb/json.h"
 #include "pb/jsonp.h"
 #include "pb/tiles.h"
+#include "pb/utf8.h"
 #include "pb_clients.h"
 #include "pb_storage.h"
 
@@ -38,11 +39,15 @@ static int s_client_count;
 static char s_scratch[WS_SCRATCH];
 static char s_frame[WS_SCRATCH];
 
-void pb_ws_lock(void)
+/* Returns true when the lock was taken. Callers that print false must not
+ * touch s_lobby, s_clients or s_scratch: a timeout means another task still
+ * owns them, and continuing would read or write a half updated lobby. */
+bool pb_ws_lock(void)
 {
-    if (s_lock) {
-        xSemaphoreTakeRecursive(s_lock, pdMS_TO_TICKS(WS_LOCK_TIMEOUT_MS));
+    if (!s_lock) {
+        return true; /* before register() there is no shared state yet */
     }
+    return xSemaphoreTakeRecursive(s_lock, pdMS_TO_TICKS(WS_LOCK_TIMEOUT_MS)) == pdTRUE;
 }
 
 void pb_ws_unlock(void)
@@ -54,7 +59,9 @@ void pb_ws_unlock(void)
 
 int pb_ws_client_count(void)
 {
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return 0; /* the status page shows zero rather than a torn count */
+    }
     int n = s_client_count;
     pb_ws_unlock();
     return n;
@@ -66,7 +73,9 @@ bool pb_ws_peer(int sockfd, pb_ws_peer_t *out)
         return false;
     }
     memset(out, 0, sizeof(*out));
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return false; /* a timed out lock means no answer, not a guess */
+    }
     uint8_t conn = 0xFF;
     for (int i = 0; i < WS_MAX_CLIENTS; i++) {
         if (s_clients[i].fd == sockfd) {
@@ -164,7 +173,11 @@ static bool msg_text(const pb_jsonp_value_t *root, const char *key, char *out, s
     if (!s) {
         return false;
     }
-    snprintf(out, cap, "%s", s);
+    /* Cut between characters. A nickname chopped in the middle of a character
+     * is echoed to the browser inside a text frame, and a browser closes a
+     * connection that receives text which is not valid UTF-8. Control
+     * characters are dropped as well, so a name always fits a stored record. */
+    pb_utf8_copy_name(out, cap, s);
     return true;
 }
 
@@ -474,7 +487,13 @@ static esp_err_t ws_handler(httpd_req_t *req)
         return err;
     }
 
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        /* Another task holds the lobby past the timeout. Dropping the frame
+         * is safer than handling it without the lock. */
+        ESP_LOGW(TAG, "ws message dropped: lock busy");
+        free(buf);
+        return ESP_ERR_TIMEOUT;
+    }
     int fd = httpd_req_to_sockfd(req);
     uint8_t conn = 0xFF;
     for (int i = 0; i < WS_MAX_CLIENTS; i++) {
@@ -505,16 +524,21 @@ static esp_err_t ws_handler(httpd_req_t *req)
 
 void pb_ws_open_callback(httpd_handle_t hd, int sockfd)
 {
-    pb_ws_lock();
-    for (int i = 0; i < WS_MAX_CLIENTS; i++) {
-        if (s_clients[i].fd < 0) {
-            s_clients[i].fd = sockfd;
-            s_clients[i].conn = 0xFF;
-            s_client_count++;
-            break;
+    if (pb_ws_lock()) {
+        for (int i = 0; i < WS_MAX_CLIENTS; i++) {
+            if (s_clients[i].fd < 0) {
+                s_clients[i].fd = sockfd;
+                s_clients[i].conn = 0xFF;
+                s_client_count++;
+                break;
+            }
         }
+        pb_ws_unlock();
+    } else {
+        /* No slot could be claimed; the socket still counts as a lurker below
+         * so the idle policy can release it. */
+        ESP_LOGW(TAG, "no ws slot for fd %d: lock busy", sockfd);
     }
-    pb_ws_unlock();
     /* A new socket is a potential lurker: it counts against the budget from the
      * moment it is accepted, not from the moment it says hello. */
     pb_clients_on_open(sockfd);
@@ -524,23 +548,29 @@ void pb_ws_open_callback(httpd_handle_t hd, int sockfd)
 
 void pb_ws_close_callback(httpd_handle_t hd, int sockfd)
 {
-    pb_ws_lock();
+    bool locked = pb_ws_lock();
     uint8_t conn = 0xFF;
-    for (int i = 0; i < WS_MAX_CLIENTS; i++) {
-        if (s_clients[i].fd == sockfd) {
-            conn = s_clients[i].conn;
-            s_clients[i].fd = -1;
-            s_clients[i].conn = 0xFF;
-            if (s_client_count > 0) {
-                s_client_count--;
+    if (locked) {
+        for (int i = 0; i < WS_MAX_CLIENTS; i++) {
+            if (s_clients[i].fd == sockfd) {
+                conn = s_clients[i].conn;
+                s_clients[i].fd = -1;
+                s_clients[i].conn = 0xFF;
+                if (s_client_count > 0) {
+                    s_client_count--;
+                }
+                break;
             }
-            break;
         }
+        if (conn != 0xFF) {
+            pb_lobby_disconnect(s_lobby, conn);
+        }
+        pb_ws_unlock();
+    } else {
+        /* The slot keeps a dead fd until the table is next rebuilt; the lobby
+         * side is left to its own away timeout rather than touched unlocked. */
+        ESP_LOGW(TAG, "close of fd %d without lock", sockfd);
     }
-    if (conn != 0xFF) {
-        pb_lobby_disconnect(s_lobby, conn);
-    }
-    pb_ws_unlock();
     /* Keep the device table in step: a phone that merely closed its socket but
      * is still associated with our AP stays listed, with its idle clock
      * running. */
@@ -551,7 +581,10 @@ void pb_ws_close_callback(httpd_handle_t hd, int sockfd)
 
 void pb_ws_notice(const char *message)
 {
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        ESP_LOGW(TAG, "notice dropped: lock busy"); /* s_scratch is not ours */
+        return;
+    }
     pb_json_t j;
     pb_json_init(&j, s_scratch, sizeof(s_scratch));
     pb_json_obj_open(&j);
@@ -606,7 +639,9 @@ esp_err_t pb_ws_register(httpd_handle_t server, pb_lobby_t *lobby)
 /* Exposed for main.c: the periodic driver for timers and robots. */
 void pb_ws_tick(void)
 {
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return; /* skip one 200 ms pass rather than tick an unlocked lobby */
+    }
     pb_lobby_tick(s_lobby, (uint64_t)(esp_timer_get_time() / 1000));
     pb_ws_unlock();
 }

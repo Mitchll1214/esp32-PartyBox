@@ -84,6 +84,7 @@ typedef struct {
     uint8_t bombs;             /* bombs + rockets played */
     bool farmer_played;        /* any farmer played a card */
     uint8_t played_cards[PB_DDZ_PLAYERS]; /* number of cards played per player */
+    uint8_t plays[PB_DDZ_PLAYERS]; /* number of tricks played per player */
     uint16_t turns;            /* actions processed, guards against runaway loops */
 
     /* Result */

@@ -42,6 +42,11 @@ extern "C" {
 #define PB_TURN_GRACE_MS 4000u   /* extra time on top of cfg.turn_seconds */
 #define PB_AUTOPLAY_STRIKES 3
 #define PB_RECONNECT_WINDOW_MS 120000u /* a disconnected seat is held this long */
+/* A room with nobody online is kept this long (a settled table so the player
+ * can look at the result, a created-but-empty table so they can come back),
+ * then recycled so the two room slots cannot be exhausted by abandoned
+ * tables. */
+#define PB_EMPTY_ROOM_TTL_MS 180000u
 
 typedef enum {
     PB_ROOM_EMPTY = 0,
@@ -75,6 +80,8 @@ typedef struct {
     bool robot;
     bool ready;
     bool connected;
+    bool departed;         /* the human left mid-hand: the robot plays on, the
+                            * result still belongs to the name shown here */
     uint8_t conn;          /* connection index, 255 for robots */
     uint8_t strikes;       /* consecutive unattended turns */
     uint64_t expire_ms;    /* 0 = keep the seat; else drop it after this time */
@@ -109,6 +116,8 @@ typedef struct {
     pb_record_t pending_record; /* filled at settle time */
     bool result_sent;           /* the result message is pushed once per hand */
     uint32_t last_activity_ms;
+    uint64_t empty_since_ms;    /* 0 = there is a human online; else the tick
+                                 * that found none, for the empty-room sweep */
 } pb_room_t;
 
 typedef struct {

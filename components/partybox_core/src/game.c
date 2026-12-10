@@ -625,6 +625,104 @@ uint8_t pb_game_winner(const pb_game_t *g)
     return 0xFF;
 }
 
+/* Guandan teams: seats 0/2 and 1/3. */
+#define GAME_GD_TEAM(seat) ((uint8_t)((seat) & 1u))
+
+bool pb_game_places(const pb_game_t *g, uint8_t *places)
+{
+    if (!g || !places || !g->started || !pb_game_over(g) || g->seats == 0) {
+        return false;
+    }
+    /* Zhajinhua and Niu Niu settle purely on chips: no ranking of their own. */
+    if (g->kind == PB_GAME_ZHAJINHUA || g->kind == PB_GAME_NIUNIU) {
+        return false;
+    }
+    /* 0 marks a seat whose place is not decided yet. */
+    for (uint8_t s = 0; s < g->seats; s++) {
+        places[s] = 0;
+    }
+
+    if (g->kind == PB_GAME_PAODEKUAI) {
+        const pb_pdk_t *p = &g->u.pdk;
+        uint8_t next = 1;
+        for (uint8_t i = 0; i < p->finished_count && i < g->seats; i++) {
+            uint8_t seat = p->finish_order[i];
+            if (seat < g->seats && places[seat] == 0) {
+                places[seat] = next++;
+            }
+        }
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (places[s] == 0) {
+                places[s] = next++;
+            }
+        }
+        return true;
+    }
+    if (g->kind == PB_GAME_GUANDAN) {
+        /* Guandan is won by a pair, so both seats of the winning team get place
+         * 1. Ranking them 1 and 3 would credit a win to only one half of the
+         * pair and invent an order inside a team that plays as one. */
+        const pb_gd_t *d = &g->u.gd;
+        uint8_t team = d->winning_team;
+        uint8_t next = 2;
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (GAME_GD_TEAM(s) == team) {
+                places[s] = 1;
+            }
+        }
+        for (uint8_t i = 0; i < d->finished_count && i < g->seats; i++) {
+            uint8_t seat = d->finish_order[i];
+            if (seat < g->seats && places[seat] == 0) {
+                places[seat] = next++;
+            }
+        }
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (places[s] == 0) {
+                places[s] = next++;
+            }
+        }
+        return true;
+    }
+    if (g->kind == PB_GAME_MAHJONG) {
+        const pb_mj_t *m = &g->u.mj;
+        /* An exhausted wall hands nobody a win (流局). Every place stays 0, so
+         * no seat gets a rank and the leaderboard counts no victory: ranking by
+         * seat number would hand place 1 to seat 0, i.e. invent a winner. */
+        if (m->win_count == 0) {
+            return true;
+        }
+        /* Seats that hu'd rank above the seats that did not, in hu order. */
+        uint8_t next = 1;
+        for (uint8_t i = 0; i < m->win_count && i < g->seats; i++) {
+            uint8_t seat = m->wins[i].seat;
+            if (seat < g->seats && places[seat] == 0) {
+                places[seat] = next++;
+            }
+        }
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (places[s] == 0) {
+                places[s] = next++;
+            }
+        }
+        return true;
+    }
+    if (g->kind == PB_GAME_DOUDIZHU) {
+        const pb_ddz_t *d = &g->u.ddz;
+        uint8_t landlord = d->landlord;
+        if (landlord >= g->seats || d->winner >= g->seats) {
+            return false;
+        }
+        /* The two farmers are a team: they win and lose together, so they share
+         * a place instead of being split by seat number. */
+        for (uint8_t s = 0; s < g->seats; s++) {
+            bool is_landlord = (s == landlord);
+            places[s] = (d->landlord_won == is_landlord) ? 1 : 2;
+        }
+        return true;
+    }
+    return false;
+}
+
 uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat)
 {
     if (!g || seat >= g->seats) {

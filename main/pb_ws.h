@@ -47,8 +47,11 @@ extern "C" {
 /* Create the shared lobby and register the /ws handler on `server`. */
 esp_err_t pb_ws_register(httpd_handle_t server, pb_lobby_t *lobby);
 
-/* Serialise all lobby access and all WebSocket writes. Recursive. */
-void pb_ws_lock(void);
+/* Serialise all lobby access and all WebSocket writes. Recursive. Returns
+ * false when the wait timed out; the caller must then skip everything it was
+ * about to do, because another task still owns the lobby. A successful lock
+ * always pairs with pb_ws_unlock(). */
+bool pb_ws_lock(void);
 void pb_ws_unlock(void);
 
 /* Number of clients currently connected (used by the status page). */

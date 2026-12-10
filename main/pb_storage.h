@@ -24,6 +24,15 @@ extern "C" {
 #define PB_RECORDS_PATH "/spiffs/records.ndjson"
 #define PB_RECORDS_FILE_SOFT_LIMIT (96 * 1024)
 
+/* Longest record line in bytes, terminator included.
+ *
+ * Worst case: PB_RECORD_PLAYERS seats, every name PB_RECORD_NAME-1 bytes of
+ * '"' or '\\' (each escaped to two), plus the score/robot/place fields and the
+ * header — about 830 bytes. The flash append, load and rewrite paths all use
+ * this size, so a record that fits in RAM can never be dropped on the way to
+ * disk. */
+#define PB_RECORD_LINE_MAX 1024
+
 /* Mount SPIFFS and open NVS. Returns false when SPIFFS could not be mounted
  * (the game still works, records simply are not persisted). */
 bool pb_storage_init(void);

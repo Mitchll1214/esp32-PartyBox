@@ -174,3 +174,30 @@ void pb_json_null(pb_json_t *j)
     j_put(j, "null");
     j->need_comma = true;
 }
+
+/* ---- savepoints ------------------------------------------------------------ */
+
+void pb_json_save(const pb_json_t *j, pb_json_mark_t *mark)
+{
+    if (!j || !mark) {
+        return;
+    }
+    mark->len = j->len;
+    mark->need_comma = j->need_comma;
+}
+
+void pb_json_restore(pb_json_t *j, const pb_json_mark_t *mark)
+{
+    if (!j || !mark) {
+        return;
+    }
+    if (mark->len > j->cap) {
+        return; /* a mark can never point past the buffer; ignore corrupt input */
+    }
+    j->len = mark->len;
+    j->need_comma = mark->need_comma;
+    j->overflow = false;
+    if (j->cap) {
+        j->buf[j->len] = '\0';
+    }
+}

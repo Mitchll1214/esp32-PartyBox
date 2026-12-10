@@ -80,9 +80,10 @@ bool pb_combo_beats(const pb_combo_t *candidate, const pb_combo_t *prev,
 /* Human readable combo type name, for logs and the docs. */
 const char *pb_combo_type_name(pb_combo_type_t type);
 
-/* All legal plays in `hand` that beat `prev` (prev may be NULL). Results are
- * appended to `out` up to `out_max`; the number of plays found is returned.
- * `out` may be NULL to only count. */
+/* Legal plays in `hand` that beat `prev` (prev may be NULL). At most `out_max`
+ * of them are written to `out`; the number of plays *written* is returned, so
+ * the result is never larger than `out_max` and every returned entry is
+ * initialised. `out` may be NULL to only count every legal play. */
 int pb_combo_find_plays(pb_cards_t hand, const pb_combo_t *prev,
                         const pb_combo_rules_t *rules, pb_combo_t *out, int out_max);
 

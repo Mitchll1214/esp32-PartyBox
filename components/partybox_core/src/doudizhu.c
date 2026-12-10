@@ -19,6 +19,7 @@ static void ddz_clear_round(pb_ddz_t *g)
         g->hands[i] = 0;
         g->bids[i] = 0;
         g->played_cards[i] = 0;
+        g->plays[i] = 0;
         g->score_delta[i] = 0;
     }
     g->bottom = 0;
@@ -160,7 +161,10 @@ void pb_ddz_settle(pb_ddz_t *g)
         if (g->landlord_won && !g->farmer_played) {
             mult = (uint16_t)(mult * 2);
         }
-        if (!g->landlord_won && g->played_cards[g->landlord] <= 1) {
+        /* Anti spring: the landlord only ever led one trick. Counting cards
+         * instead meant a landlord who led a single pair counted as "played one
+         * card", so a genuinely beaten landlord sometimes escaped the double. */
+        if (!g->landlord_won && g->plays[g->landlord] <= 1) {
             mult = (uint16_t)(mult * 2);
         }
     }
@@ -310,6 +314,9 @@ bool pb_ddz_action(pb_ddz_t *g, uint8_t player, const pb_ddz_action_t *action,
 
     g->hands[player] &= ~action->cards;
     g->played_cards[player] = (uint8_t)(g->played_cards[player] + combo.count);
+    if (g->plays[player] < 0xFF) {
+        g->plays[player]++;
+    }
     if (player != g->landlord) {
         g->farmer_played = true;
     }

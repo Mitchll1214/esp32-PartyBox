@@ -15,6 +15,7 @@
 #include "pb/json.h"
 #include "pb/jsonp.h"
 #include "pb/records.h"
+#include "pb/utf8.h"
 #include "pb_ota.h"
 #include "pb_clients.h"
 #include "pb_storage.h"
@@ -23,6 +24,11 @@
 #include "web_assets.h"
 
 static const char *TAG = "pb_http";
+
+/* Silent socket timeouts tolerated while reading a request body. Each one is
+ * about the httpd recv timeout, so a handful is generous for a slow phone and
+ * still bounds the wait for a client that has gone away. */
+#define HTTPD_RECV_TIMEOUT_RETRIES 5
 
 static pb_lobby_t *s_lobby;
 static pb_config_t *s_cfg;
@@ -89,21 +95,34 @@ static bool admin_allowed(httpd_req_t *req)
         }                                                                         \
     } while (0)
 
-/* Read the whole request body into `dst` (NUL terminated). */
+/* Read the whole request body into `dst` (NUL terminated).
+ *
+ * A socket timeout is not fatal by itself: a slow link may need a few retries.
+ * But `continue` without a bound means a client that goes away half way
+ * through a POST keeps the one httpd task busy forever, and every other
+ * request queues behind it. After HTTPD_RECV_TIMEOUT_RETRIES silent retries
+ * the body is treated as lost. */
 static int read_body(httpd_req_t *req, char *dst, size_t cap)
 {
     if ((size_t)req->content_len >= cap) {
         return -1;
     }
     int received = 0;
+    int timeouts = 0;
     while ((size_t)received < req->content_len) {
         int r = httpd_req_recv(req, dst + received, (size_t)(req->content_len) - (size_t)received);
-        if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts <= HTTPD_RECV_TIMEOUT_RETRIES) {
                 continue;
             }
+            ESP_LOGW(TAG, "body recv timed out %d times at %d/%d bytes", timeouts, received,
+                     (int)req->content_len);
             return -1;
         }
+        if (r <= 0) {
+            return -1;
+        }
+        timeouts = 0; /* progress arrived: the retry budget is fresh */
         received += r;
     }
     dst[received] = '\0';
@@ -116,7 +135,9 @@ static int read_body(httpd_req_t *req, char *dst, size_t cap)
 
 static esp_err_t api_status(httpd_req_t *req)
 {
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     char rooms[2048];
     pb_lobby_rooms_json(s_lobby, rooms, sizeof(rooms));
     char stats[1024];
@@ -252,7 +273,9 @@ static esp_err_t api_config_post(httpd_req_t *req)
     *s_cfg = next;
     pb_storage_save_config(s_cfg);
 
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     pb_lobby_apply_config(s_lobby, s_cfg);
     pb_ws_unlock();
 
@@ -284,7 +307,9 @@ static esp_err_t api_config_post(httpd_req_t *req)
 
 static esp_err_t api_rooms(httpd_req_t *req)
 {
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     char rooms[2048];
     pb_lobby_rooms_json(s_lobby, rooms, sizeof(rooms));
     pb_ws_unlock();
@@ -311,35 +336,51 @@ static esp_err_t api_records(httpd_req_t *req)
             }
         }
     }
-    static char *json;
-    if (!json) {
-        json = malloc(16384);
-    }
-    if (!json) {
-        return send_error(req, "500 Internal Server Error", "内存不足");
-    }
-    pb_ws_lock();
-    size_t n = pb_records_to_json(&s_lobby->records, json, 16384, limit);
-    pb_ws_unlock();
-    char head[64];
-    snprintf(head, sizeof(head), "{\"records\":");
+    /* One record at a time instead of one buffer sized for the worst case: the
+     * documented limit of 96 records cannot overflow anything, because each
+     * entry is written straight to the socket. A record that does not fit the
+     * staging buffer ends the list, and the closing brackets still make the
+     * response parseable.
+     *
+     * Worst case per record: 8 seats, every name 23 control characters that
+     * each expand to a six-byte \u00xx escape (~196 bytes per seat) plus the
+     * header fields — about 1.7 KB, so 2048 leaves room to spare. */
+    static char entry[2048];
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_sendstr_chunk(req, head);
-    if (err == ESP_OK) {
-        err = httpd_resp_send_chunk(req, json, (ssize_t)n);
+    esp_err_t err = httpd_resp_sendstr_chunk(req, "{\"records\":[");
+    bool first = true;
+    for (int i = 0; i < limit && err == ESP_OK; i++) {
+        if (!pb_ws_lock()) {
+            break; /* the brackets below still close a shorter, valid array */
+        }
+        size_t n = pb_records_nth_json(&s_lobby->records, i, entry, sizeof(entry));
+        pb_ws_unlock();
+        if (n == 0) {
+            break;
+        }
+        if (!first) {
+            err = httpd_resp_sendstr_chunk(req, ",");
+        }
+        if (err == ESP_OK) {
+            err = httpd_resp_send_chunk(req, entry, (ssize_t)n);
+        }
+        first = false;
     }
     if (err == ESP_OK) {
-        err = httpd_resp_sendstr_chunk(req, "}");
+        err = httpd_resp_sendstr_chunk(req, "]}");
     }
     httpd_resp_send_chunk(req, NULL, 0);
+    pb_clients_touch(httpd_req_to_sockfd(req));
     return err;
 }
 
 static esp_err_t api_leaderboard(httpd_req_t *req)
 {
     char json[2048];
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     pb_lobby_leaderboard_json(s_lobby, json, sizeof(json), 10, 50);
     pb_ws_unlock();
     return send_json(req, json, "200 OK");
@@ -350,23 +391,27 @@ static esp_err_t api_leaderboard(httpd_req_t *req)
  * clear nothing. */
 static esp_err_t api_record_names(httpd_req_t *req)
 {
-    char names[512];
-    pb_ws_lock();
+    /* Worst case a name stores PB_RECORD_NAME-1 bytes and every byte may need a
+     * six-byte \u00xx escape, so 24 names need ~3.4 KB. Sized once, statically:
+     * the httpd task stack is far too small for this. */
+    static char names[4096];
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     pb_lobby_record_names_json(s_lobby, names, sizeof(names), 24);
     pb_ws_unlock();
-    char json[600];
-    pb_json_t j;
-    pb_json_init(&j, json, sizeof(json));
-    pb_json_obj_open(&j);
-    pb_json_key(&j, "ok");
-    pb_json_bool(&j, true);
-    pb_json_key(&j, "names");
-    pb_json_raw(&j, names);
-    pb_json_obj_close(&j);
-    if (j.overflow) {
-        return send_error(req, "500 Internal Server Error", "玩家名列表过大");
+    pb_clients_touch(httpd_req_to_sockfd(req));
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr_chunk(req, "{\"ok\":true,\"names\":");
+    if (err == ESP_OK) {
+        err = httpd_resp_sendstr_chunk(req, names);
     }
-    return send_json(req, json, "200 OK");
+    if (err == ESP_OK) {
+        err = httpd_resp_sendstr_chunk(req, "}");
+    }
+    httpd_resp_send_chunk(req, NULL, 0);
+    return err;
 }
 
 /* POST {"name":"alice"} resets that player's history; {"name":""} wipes every
@@ -388,11 +433,16 @@ static esp_err_t api_records_clear(httpd_req_t *req)
     if (!name) {
         return send_error(req, "400 Bad Request", "缺少 name 字段");
     }
+    /* Cut between characters: the name is echoed back in the response. Names
+     * are stored without control characters, so a request has to be normalised
+     * the same way or it would match nothing. */
     char target[PB_RECORD_NAME];
-    snprintf(target, sizeof(target), "%s", name);
+    pb_utf8_copy_name(target, sizeof(target), name);
     bool wipe_all = target[0] == '\0';
 
-    pb_ws_lock();
+    if (!pb_ws_lock()) {
+        return send_error(req, "503 Service Unavailable", "服务器繁忙，请稍后再试");
+    }
     int touched = pb_lobby_clear_player_records(s_lobby, target);
     bool persisted = pb_storage_rewrite_records(&s_lobby->records);
     pb_ws_unlock();

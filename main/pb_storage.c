@@ -163,7 +163,7 @@ static void compact_records(void)
         return;
     }
     int skip = total - keep;
-    char *line = (char *)malloc(1024);
+    char *line = (char *)malloc(PB_RECORD_LINE_MAX);
     FILE *out = fopen("/spiffs/records.tmp", "w");
     if (!line || !out) {
         free(line);
@@ -174,7 +174,7 @@ static void compact_records(void)
         return;
     }
     int idx = 0;
-    while (fgets(line, 1024, f)) {
+    while (fgets(line, PB_RECORD_LINE_MAX, f)) {
         if (idx++ < skip) {
             continue;
         }
@@ -201,9 +201,12 @@ bool pb_storage_append_record(const pb_record_t *rec)
         ESP_LOGE(TAG, "cannot open %s for append", PB_RECORDS_PATH);
         return false;
     }
-    char line[768];
+    char line[PB_RECORD_LINE_MAX];
     size_t n = pb_record_to_line(rec, line, sizeof(line));
     if (n == 0 || n + 2 >= sizeof(line)) {
+        /* Never silently: a dropped line means the match is missing from the
+         * history after the next reboot, which is impossible to debug later. */
+        ESP_LOGE(TAG, "record line does not fit %d bytes, not saved", PB_RECORD_LINE_MAX);
         fclose(f);
         return false;
     }
@@ -230,7 +233,7 @@ int pb_storage_load_records(pb_records_t *recs)
     if (!f) {
         return 0;
     }
-    char line[768];
+    char line[PB_RECORD_LINE_MAX];
     int loaded = 0;
     while (fgets(line, sizeof(line), f)) {
         size_t n = strlen(line);
@@ -261,7 +264,7 @@ bool pb_storage_rewrite_records(const pb_records_t *recs)
         ESP_LOGE(TAG, "cannot open record temp file for rewrite");
         return false;
     }
-    char line[768];
+    char line[PB_RECORD_LINE_MAX];
     bool ok = true;
     for (int i = 0; i < recs->count; i++) {
         const pb_record_t *rec = &recs->items[(recs->head + i) % PB_RECORD_CAPACITY];

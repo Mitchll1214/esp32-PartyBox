@@ -28,6 +28,7 @@
 #include "pb/paodekuai.h"
 #include "pb/records.h"
 #include "pb/tiles.h"
+#include "pb/utf8.h"
 #include "pb/zhajinhua.h"
 
 static int g_pass;
@@ -232,6 +233,21 @@ static void test_combos_doudizhu(void)
     CHECK(pb_combo_parse(cards("9 9 9 4 4"), r, &c));
     CHECK_EQ(c.type, PB_COMBO_TRIPLE_PAIR);
 
+    CASE("ddz triple pair needs an actual pair");
+    /* Regression: the parser only looked at the largest group, so a triple
+     * with two different kickers was accepted as a triple pair - and could
+     * then beat a real 9 9 9 4 4, because it compared by the triple rank. */
+    CHECK(!pb_combo_parse(cards("9 9 9 4 5"), r, &c));
+    pb_combo_t three_two;
+    pb_combo_t junk;
+    CHECK(pb_combo_parse(cards("9 9 9 4 4"), r, &three_two));
+    CHECK(pb_combo_parse(cards("10 10 10 6 7"), r, &junk) == false);
+    CHECK(pb_combo_parse(cards("5 5 5 6 7"), r, &junk) == false);
+    /* And a real triple pair of a higher triple still beats it. */
+    pb_combo_t bigger_pair;
+    CHECK(pb_combo_parse(cards("10 10 10 6 6"), r, &bigger_pair));
+    CHECK(pb_combo_beats(&bigger_pair, &three_two, r));
+
     CASE("ddz straights");
     CHECK(is_combo(cards("3 4 5 6 7"), PB_COMBO_STRAIGHT, PB_RANK_7, r));
     CHECK(!is_combo(cards("3 4 5 6"), PB_COMBO_STRAIGHT, PB_RANK_6, r));
@@ -301,6 +317,67 @@ static void test_combos_doudizhu(void)
         }
     }
     CHECK_EQ(bad, 0);
+
+    CASE("ddz find plays offers a bomb while following");
+    /* Regression: the bomb branch only fired while leading or answering
+     * another bomb, so following a single with 3333 in hand produced no bomb
+     * candidate at all - the hint button hid it and the robot never played it. */
+    pb_combo_t prev_single;
+    CHECK(pb_combo_parse(cards("5"), r, &prev_single));
+    pb_combo_t follow[64];
+    int fn = pb_combo_find_plays(cards("3 3 3 3 6"), &prev_single, r, follow, 64);
+    int bomb_plays = 0;
+    int six_plays = 0;
+    for (int i = 0; i < fn; i++) {
+        if (follow[i].type == PB_COMBO_BOMB) {
+            bomb_plays++;
+            CHECK_EQ(follow[i].main_rank, PB_RANK_3);
+        }
+        if (follow[i].type == PB_COMBO_SINGLE && follow[i].main_rank == PB_RANK_6) {
+            six_plays++;
+        }
+    }
+    CHECK_EQ(bomb_plays, 1);
+    CHECK_EQ(six_plays, 1);
+
+    /* The rocket cannot be beaten, not even by a bomb. */
+    pb_combo_t prev_rocket;
+    CHECK(pb_combo_parse(cards("SJ BJ"), r, &prev_rocket));
+    CHECK_EQ(pb_combo_find_plays(cards("3 3 3 3 6"), &prev_rocket, r, follow, 64), 0);
+
+    /* Following a bomb: only a bigger bomb is a candidate. */
+    pb_combo_t prev_bomb;
+    CHECK(pb_combo_parse(cards("7 7 7 7"), r, &prev_bomb));
+    CHECK_EQ(pb_combo_find_plays(cards("5 5 5 5 6"), &prev_bomb, r, follow, 64), 0);
+    CHECK_EQ(pb_combo_find_plays(cards("9 9 9 9 6"), &prev_bomb, r, follow, 64), 1);
+    CHECK_EQ(follow[0].type, PB_COMBO_BOMB);
+    CHECK_EQ(follow[0].main_rank, PB_RANK_9);
+
+    /* Regression: the return value used to count every legal play, including
+     * the ones that did not fit. A caller that loops to the returned count
+     * then read past its array (the "hint" button wrote past its 24 entries). */
+    CASE("ddz find plays respects the array size");
+    /* A full 18 card hand has far more than 8 legal leads. */
+    int total = pb_combo_find_plays(cards("3 3 3 4 4 5 6 7 8 9 10 J Q K A 2 SJ BJ"), NULL, r,
+                                   NULL, 0);
+    CHECK(total > 8);
+    pb_combo_t roomy[256];
+    int all = pb_combo_find_plays(cards("3 3 3 4 4 5 6 7 8 9 10 J Q K A 2 SJ BJ"), NULL, r,
+                                  roomy, 256);
+    CHECK_EQ(all, total);
+    for (int cap = 1; cap <= 8; cap++) {
+        pb_combo_t small[8];
+        memset(small, 0, sizeof(small));
+        int got = pb_combo_find_plays(cards("3 3 3 4 4 5 6 7 8 9 10 J Q K A 2 SJ BJ"), NULL, r,
+                                      small, cap);
+        CHECK(got <= cap);
+        CHECK(got > 0);
+        for (int i = 0; i < got; i++) {
+            pb_combo_t p;
+            CHECK(pb_combo_parse(small[i].cards, r, &p));
+            CHECK_EQ(p.type, small[i].type);
+        }
+    }
 }
 
 static void test_combos_paodekuai(void)
@@ -420,6 +497,38 @@ static void test_doudizhu(void)
     CHECK_EQ(sum, 0);
     CHECK(s.score_delta[s.landlord] > 0);
     CHECK_EQ(s.score_delta[s.landlord], -2 * s.score_delta[(s.landlord + 1) % 3]);
+
+    CASE("ddz anti spring counts tricks");
+    /* Regression: the test was `played_cards[landlord] <= 1`, i.e. cards, so a
+     * landlord who led a single pair (two cards in one trick) escaped the
+     * double, and a landlord who dumped many cards in one trick likewise did. */
+    pb_ddz_t anti;
+    pb_ddz_start(&anti, &cfg, 777);
+    anti.finished = true;
+    anti.landlord_won = false;
+    anti.bid_high = 1;
+    anti.bombs = 0;
+    anti.farmer_played = true;
+    anti.plays[anti.landlord] = 1;
+    anti.played_cards[anti.landlord] = 20; /* one big trick still counts as one */
+    pb_ddz_settle(&anti);
+    CHECK_EQ(anti.multiplier, 2);
+
+    anti.plays[anti.landlord] = 2;
+    pb_ddz_settle(&anti);
+    CHECK_EQ(anti.multiplier, 1);
+
+    anti.plays[anti.landlord] = 1;
+    anti.played_cards[anti.landlord] = 1; /* one card, one trick */
+    pb_ddz_settle(&anti);
+    CHECK_EQ(anti.multiplier, 2);
+
+    /* A landlord win is still the spring rule, not the anti spring one. */
+    anti.landlord_won = true;
+    anti.farmer_played = true;
+    anti.plays[anti.landlord] = 1;
+    pb_ddz_settle(&anti);
+    CHECK_EQ(anti.multiplier, 1);
 }
 
 static void test_doudizhu_full_game(void)
@@ -1182,6 +1291,24 @@ static void test_mahjong(void)
     CHECK_EQ(mj_zimo_win(&g, 0, 8), PB_MJ_HU_QINGYISE);
     CHECK_EQ(g.wins[0].fan, 5); /* 清一色 1 + 3, 自摸 1 */
 
+    CASE("mj zimo is paid by every seat at the table");
+    /* 血战到底: a seat that already hu'd stays at the table and still pays a
+     * later self draw. Filtering the payers on mj_live() short-changed the
+     * winner and broke the zero sum. */
+    g = mj_table();
+    mj_install(&g, 0, "0,0,0,9,10,11,12,13,14,15,16,17,2,2");
+    mj_install(&g, 1, "0,0,0,9,10,11,12,13,14,15,16,17,2,2");
+    CHECK_EQ(mj_zimo_win(&g, 1, 2), PB_MJ_HU_PING);
+    CHECK(g.hu[1]);
+    CHECK_EQ(g.score_delta[1], 60); /* 3 opponents x 2 fan x 10 */
+    CHECK_EQ(g.score_delta[0], -20);
+    CHECK_EQ(mj_zimo_win(&g, 0, 2), PB_MJ_HU_PING);
+    CHECK_EQ(g.score_delta[0], 40); /* -20 paid, then +60 collected */
+    CHECK_EQ(g.score_delta[1], 40); /* the seat that already hu'd paid too */
+    CHECK_EQ(g.score_delta[2], -40);
+    CHECK_EQ(g.score_delta[3], -40);
+    CHECK_EQ(g.score_delta[0] + g.score_delta[1] + g.score_delta[2] + g.score_delta[3], 0);
+
     CASE("mj rejects incomplete hands");
     g = mj_table();
     mj_install(&g, 0, "0,0,1,2,3,4,5,6,7,8,9,10,11,12");
@@ -1274,6 +1401,43 @@ static void test_mahjong(void)
     CHECK_EQ(g.discards[0], 2);
     CHECK_EQ(g.discard_from[0], 0);
     CHECK(!pb_mj_is_turn(&g, 0));
+
+    CASE("mj dingque forces the discard");
+    /* Regression: the missing suit only blocked hu and peng, so a seat could
+     * hold its dingque suit for the whole round and the choice meant nothing. */
+    g = mj_table();
+    mj_install(&g, 0, "0,1,2,3,9,10,11,12,13,14,15,16,17,18");
+    g.dingque[0] = 0; /* characters is the missing suit */
+    g.drew = true;
+    pb_tiles_t off_suit = gd_set("9");
+    CHECK(!pb_mj_action(&g, 0, "discard", &off_suit, 0, &reason));
+    CHECK_EQ(reason[0] != '\0', 1);
+    CHECK_EQ(g.discard_count, 0);
+    CHECK_EQ(pb_mj_cards_left(&g, 0), 14);
+    pb_tiles_t que_tile = gd_set("0");
+    CHECK(pb_mj_action(&g, 0, "discard", &que_tile, 0, &reason));
+    CHECK_EQ(g.discard_count, 1);
+    CHECK_EQ(g.discards[0], 0);
+
+    /* Once the missing suit is gone, any tile may go out: a hand that holds no
+     * character tile is free to discard anything. */
+    g = mj_table();
+    mj_install(&g, 0, "9,10,11,12,13,14,15,16,17,18,19,20,21,22");
+    g.dingque[0] = 0;
+    g.drew = true;
+    pb_tiles_t free_tile = gd_set("9");
+    CHECK(pb_mj_action(&g, 0, "discard", &free_tile, 0, &reason));
+    CHECK_EQ(g.discard_count, 1);
+    CHECK_EQ(g.discards[0], 9);
+
+    /* The robot empties the missing suit first. */
+    g = mj_table();
+    mj_install(&g, 0, "0,1,2,3,9,10,11,12,13,14,15,16,17,18");
+    g.dingque[0] = 0;
+    g.drew = true;
+    CHECK(pb_mj_bot_action(&g, 0, &reason));
+    CHECK_EQ(g.discard_count, 1);
+    CHECK_EQ(g.discards[0] / PB_MJ_SUIT_KINDS, 0);
 
     CASE("mj peng hands the turn back");
     g = mj_table();
@@ -1611,6 +1775,138 @@ static void test_niuniu_adapter(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* final places                                                              */
+
+static void test_game_places(void)
+{
+    pb_game_t g;
+    uint8_t places[PB_MAX_SEATS];
+
+    CASE("places: doudizhu farmers share a place");
+    /* The two farmers are a team: ranking them 2 and 3 by seat number gave one
+     * of them a win the other did not get. */
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_DOUDIZHU;
+    g.seats = 3;
+    g.started = true;
+    g.over = true;
+    g.u.ddz.finished = true;
+    g.u.ddz.landlord = 0;
+    g.u.ddz.winner = 0;
+    g.u.ddz.landlord_won = true;
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[0], 1);
+    CHECK_EQ(places[1], 2);
+    CHECK_EQ(places[2], 2);
+
+    g.u.ddz.winner = 1;
+    g.u.ddz.landlord_won = false; /* the farmers won */
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[0], 2);
+    CHECK_EQ(places[1], 1);
+    CHECK_EQ(places[2], 1);
+
+    CASE("places: guandan winning pair shares first");
+    /* Both seats of the winning team get place 1; the losing seats follow in
+     * finish order and the one that never went out closes the ranking. */
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_GUANDAN;
+    g.seats = 4;
+    g.started = true;
+    g.over = true;
+    g.u.gd.finished = true;
+    g.u.gd.winning_team = 0; /* seats 0 and 2 */
+    g.u.gd.finished_count = 3;
+    g.u.gd.finish_order[0] = 0;
+    g.u.gd.finish_order[1] = 3;
+    g.u.gd.finish_order[2] = 1;
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[0], 1);
+    CHECK_EQ(places[2], 1);
+    CHECK_EQ(places[3], 2);
+    CHECK_EQ(places[1], 3);
+
+    g.u.gd.winning_team = 1; /* seats 1 and 3 */
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[1], 1);
+    CHECK_EQ(places[3], 1);
+    CHECK_EQ(places[0], 2);
+
+    CASE("places: paodekuai follows the finish order");
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_PAODEKUAI;
+    g.seats = 4;
+    g.started = true;
+    g.over = true;
+    g.u.pdk.finished = true;
+    g.u.pdk.finished_count = 3;
+    g.u.pdk.finish_order[0] = 2;
+    g.u.pdk.finish_order[1] = 0;
+    g.u.pdk.finish_order[2] = 3;
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[2], 1);
+    CHECK_EQ(places[0], 2);
+    CHECK_EQ(places[3], 3);
+    CHECK_EQ(places[1], 4);
+
+    CASE("places: mahjong puts the hu seats first");
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_MAHJONG;
+    g.seats = 4;
+    g.started = true;
+    g.over = true;
+    g.u.mj.finished = true;
+    g.u.mj.hu[2] = true;
+    g.u.mj.hu[3] = true;
+    g.u.mj.win_count = 2;
+    g.u.mj.wins[0].seat = 2;
+    g.u.mj.wins[1].seat = 3;
+    CHECK(pb_game_places(&g, places));
+    CHECK_EQ(places[2], 1);
+    CHECK_EQ(places[3], 2);
+    CHECK_EQ(places[0], 3);
+    CHECK_EQ(places[1], 4);
+
+    CASE("places: a mahjong draw ranks nobody");
+    /* 流局: the wall ran out with no winner. Returning 1..4 here would hand
+     * place 1 to seat 0 and the leaderboard a victory nobody earned, so every
+     * place stays 0 and the caller shows no ranking. */
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_MAHJONG;
+    g.seats = 4;
+    g.started = true;
+    g.over = true;
+    g.u.mj.finished = true;
+    g.u.mj.win_count = 0;
+    g.u.mj.winner = 0xFF;
+    CHECK(pb_game_places(&g, places));
+    for (int s = 0; s < 4; s++) {
+        CHECK_EQ(places[s], 0);
+    }
+
+    CASE("places: chip games defer to the score");
+    /* Zhajinhua and Niu Niu settle on chips only, so the caller ranks them. */
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_ZHAJINHUA;
+    g.seats = 4;
+    g.started = true;
+    g.over = true;
+    g.u.zjh.finished = true;
+    CHECK(!pb_game_places(&g, places));
+    g.kind = PB_GAME_NIUNIU;
+    g.u.nn.finished = true;
+    CHECK(!pb_game_places(&g, places));
+
+    CASE("places: a live round has none");
+    memset(&g, 0, sizeof(g));
+    g.kind = PB_GAME_DOUDIZHU;
+    g.seats = 3;
+    g.started = true;
+    CHECK(!pb_game_places(&g, places));
+    CHECK(!pb_game_places(&g, NULL));
+}
+
+/* ------------------------------------------------------------------------- */
 /* json & config                                                             */
 
 static void test_json(void)
@@ -1648,6 +1944,38 @@ static void test_json(void)
     }
     CHECK_EQ(count, 3);
     CHECK(!pb_jsonp_parse(&pool, "{\"unterminated\":"));
+
+    CASE("json savepoint drops an element that did not fit");
+    /* Regression: a serialiser that overflowed its buffer used to leave half a
+     * value behind, and the caller then sent invalid JSON. A savepoint lets the
+     * caller drop the element whole and close the array. */
+    char small[16];
+    pb_json_t sj;
+    pb_json_init(&sj, small, sizeof(small));
+    pb_json_arr_open(&sj);
+    pb_json_mark_t mark;
+    pb_json_save(&sj, &mark);
+    pb_json_str(&sj, "this-does-not-fit");
+    CHECK(sj.overflow);
+    pb_json_restore(&sj, &mark);
+    CHECK(!sj.overflow);
+    pb_json_str(&sj, "ok");
+    pb_json_arr_close(&sj);
+    CHECK(strcmp(small, "[\"ok\"]") == 0);
+    CHECK_EQ(pb_json_len(&sj), strlen("[\"ok\"]"));
+
+    /* A second, larger entry is dropped and the separator state is restored, so
+     * no stray comma is left before the closing bracket. */
+    pb_json_init(&sj, small, sizeof(small));
+    pb_json_arr_open(&sj);
+    pb_json_str(&sj, "a");
+    pb_json_save(&sj, &mark);
+    pb_json_str(&sj, "far-too-long-to-ever-fit");
+    CHECK(sj.overflow);
+    pb_json_restore(&sj, &mark);
+    pb_json_arr_close(&sj);
+    CHECK(strcmp(small, "[\"a\"]") == 0);
+
 
     CASE("config defaults & roundtrip");
     pb_config_t cfg;
@@ -1845,6 +2173,33 @@ static void test_records(void)
     CHECK_EQ(back.players[1].score, latest[0]->players[1].score);
     CHECK(strcmp(back.players[2].name, latest[0]->players[2].name) == 0);
 
+    CASE("records nth json matches the bulk serialiser");
+    /* /api/records streams one entry at a time so a large `limit` cannot
+     * overflow a fixed buffer; the per-entry writer must produce exactly the
+     * same shape the bulk array would. */
+    char bulk[4096];
+    size_t bulk_n = pb_records_to_json(&r, bulk, sizeof(bulk), 2);
+    CHECK(bulk_n > 0);
+    char first[512];
+    char second[512];
+    size_t first_n = pb_records_nth_json(&r, 0, first, sizeof(first));
+    size_t second_n = pb_records_nth_json(&r, 1, second, sizeof(second));
+    CHECK(first_n > 0);
+    CHECK(second_n > 0);
+    char expect[1100];
+    int expect_n = snprintf(expect, sizeof(expect), "[%s,%s]", first, second);
+    CHECK(expect_n > 0);
+    CHECK_EQ((size_t)expect_n, bulk_n);
+    CHECK(strcmp(expect, bulk) == 0);
+
+    /* Out of range, and a buffer too small for the entry: both answer "nothing"
+     * rather than handing back half an object. */
+    CHECK_EQ(pb_records_nth_json(&r, 5, first, sizeof(first)), 0);
+    CHECK_EQ(pb_records_nth_json(&r, -1, first, sizeof(first)), 0);
+    char tiny[16];
+    CHECK_EQ(pb_records_nth_json(&r, 0, tiny, sizeof(tiny)), 0);
+    CHECK(tiny[0] == '\0');
+
     CASE("records wrap");
     pb_records_t w;
     pb_records_init(&w);
@@ -1882,6 +2237,87 @@ static void test_records(void)
     CHECK_EQ(entries[0].total_score, 30);
     CHECK_EQ(entries[0].wins, 3);
     CHECK_EQ(entries[1].total_score, -30);
+
+    CASE("leaderboard credits both seats of a winning team");
+    /* Guandan is won by a pair, and room_settle now gives both seats of the
+     * winning team place 1. The leaderboard counts a win per place-1 seat, so
+     * the pair must each end up with one — before, the second seat was ranked
+     * 2 or 3 by seat number and silently lost its win. */
+    pb_records_t team;
+    pb_records_init(&team);
+    pb_record_t trec;
+    memset(&trec, 0, sizeof(trec));
+    trec.game = PB_GAME_GUANDAN;
+    trec.player_count = 4;
+    trec.winner_seat = 0;
+    snprintf(trec.players[0].name, PB_RECORD_NAME, "alice");
+    trec.players[0].score = 30;
+    trec.players[0].place = 1;
+    snprintf(trec.players[1].name, PB_RECORD_NAME, "bob");
+    trec.players[1].score = 30;
+    trec.players[1].place = 3; /* losing seat, went out first */
+    snprintf(trec.players[2].name, PB_RECORD_NAME, "carol");
+    trec.players[2].score = 30;
+    trec.players[2].place = 1; /* alice's partner */
+    snprintf(trec.players[3].name, PB_RECORD_NAME, "dave");
+    trec.players[3].score = 30;
+    trec.players[3].place = 2;
+    pb_records_add(&team, &trec);
+    pb_leaderboard_entry_t team_lb[8];
+    int tn = pb_leaderboard_build(&team, team_lb, 8, 50);
+    CHECK_EQ(tn, 4);
+    for (int i = 0; i < tn; i++) {
+        if (strcmp(team_lb[i].name, "alice") == 0 ||
+            strcmp(team_lb[i].name, "carol") == 0) {
+            CHECK_EQ(team_lb[i].wins, 1);
+        } else {
+            CHECK_EQ(team_lb[i].wins, 0);
+        }
+    }
+
+    CASE("leaderboard is the top ten by total score, not by recency");
+    /* Regression: the ranking used to be built straight into the caller's
+     * ten-wide result array. Once that was full, every further name was
+     * skipped, so the board was really "the ten most recently seen players,
+     * then sorted". A player whose only matches were older could never be
+     * listed, however high the total. */
+    pb_records_t rank;
+    pb_records_init(&rank);
+    pb_record_t old_rec;
+    memset(&old_rec, 0, sizeof(old_rec));
+    old_rec.player_count = 2;
+    snprintf(old_rec.players[0].name, PB_RECORD_NAME, "veteran");
+    old_rec.players[0].score = 500;
+    old_rec.players[0].place = 1;
+    snprintf(old_rec.players[1].name, PB_RECORD_NAME, "runner");
+    old_rec.players[1].score = -500;
+    old_rec.players[1].place = 2;
+    pb_records_add(&rank, &old_rec);
+    /* Ten newer matches that each add a fresh name with a tiny score. */
+    for (int i = 0; i < 10; i++) {
+        pb_record_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.player_count = 2;
+        snprintf(rec.players[0].name, PB_RECORD_NAME, "rookie%d", i);
+        rec.players[0].score = 1;
+        rec.players[0].place = 1;
+        snprintf(rec.players[1].name, PB_RECORD_NAME, "runner");
+        rec.players[1].score = -1;
+        rec.players[1].place = 2;
+        pb_records_add(&rank, &rec);
+    }
+    pb_leaderboard_entry_t top[10];
+    int top_n = pb_leaderboard_build(&rank, top, 10, 50);
+    CHECK_EQ(top_n, 10);
+    /* The veteran's 500 beats every rookie's 1, even though its match is the
+     * oldest one in the ring. */
+    CHECK(strcmp(top[0].name, "veteran") == 0);
+    CHECK_EQ(top[0].total_score, 500);
+    /* runner is the one everyone scores against: -500 + 10 x -1 = -510, which
+     * is the lowest total and therefore must not make the cut. */
+    for (int i = 0; i < top_n; i++) {
+        CHECK(strcmp(top[i].name, "runner") != 0);
+    }
 
     CASE("clear one player");
     pb_records_t cl;
@@ -1951,6 +2387,32 @@ static void test_records(void)
     CASE("clear all records");
     CHECK_EQ(pb_records_clear_player(&cl, ""), 4);
     CHECK_EQ(pb_records_count(&cl), 0);
+
+    CASE("a drawn record stays without a winner");
+    /* A Mahjong draw stores winner_seat 0xFF and place 0 everywhere. Clearing
+     * one player used to recompute both from the scores, which invented a
+     * winner and a ranking for a round nobody won. */
+    pb_records_t draw;
+    pb_records_init(&draw);
+    pb_record_t drec;
+    memset(&drec, 0, sizeof(drec));
+    drec.game = PB_GAME_MAHJONG;
+    drec.player_count = 3;
+    drec.winner_seat = 0xFF;
+    static const char *dnames[3] = {"dana", "eli", "finn"};
+    for (int p = 0; p < 3; p++) {
+        snprintf(drec.players[p].name, PB_RECORD_NAME, "%s", dnames[p]);
+        drec.players[p].score = p; /* somebody is ahead, but nobody won */
+        drec.players[p].place = 0;
+    }
+    pb_records_add(&draw, &drec);
+    CHECK_EQ(pb_records_clear_player(&draw, "dana"), 1);
+    pb_record_t *dl = NULL;
+    CHECK_EQ(pb_records_latest(&draw, &dl, 1), 1);
+    CHECK_EQ(dl->player_count, 2);
+    CHECK_EQ(dl->winner_seat, 0xFF);
+    CHECK_EQ(dl->players[0].place, 0);
+    CHECK_EQ(dl->players[1].place, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1998,6 +2460,224 @@ static bool has_msg(const fake_net_t *f, uint8_t conn, const char *needle)
         }
     }
     return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/* nicknames that do not fit their field                                     */
+/* ------------------------------------------------------------------------- */
+
+/* U+73AF, three bytes in UTF-8. Written as escapes so the test does not
+ * depend on the compiler's source charset. */
+#define CJK "\xe7\x8e\xa9"
+/* U+1F600, four bytes in UTF-8. */
+#define EMOJI "\xf0\x9f\x98\x80"
+
+/* True when s is well formed UTF-8: a browser closes a WebSocket text frame
+ * that fails this check. */
+static bool utf8_valid(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int need;
+        if (*p < 0x80) {
+            need = 1;
+        } else if (*p >= 0xC2 && *p <= 0xDF) {
+            need = 2;
+        } else if (*p >= 0xE0 && *p <= 0xEF) {
+            need = 3;
+        } else if (*p >= 0xF0 && *p <= 0xF4) {
+            need = 4;
+        } else {
+            return false;
+        }
+        for (int i = 1; i < need; i++) {
+            if ((p[i] & 0xC0) != 0x80) {
+                return false;
+            }
+        }
+        p += need;
+    }
+    return true;
+}
+
+static void repeat(char *dst, size_t cap, const char *unit, int times)
+{
+    dst[0] = '\0';
+    for (int i = 0; i < times; i++) {
+        size_t n = strlen(dst);
+        size_t u = strlen(unit);
+        if (n + u + 1 > cap) {
+            break;
+        }
+        memcpy(dst + n, unit, u + 1);
+    }
+}
+
+static void test_utf8_names(void)
+{
+    char name[128];
+    char out[8];
+
+    CASE("utf8 copy fits or trims ascii");
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "abc"), 3);
+    CHECK(strcmp(out, "abc") == 0);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "1234567"), 7);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "123456789"), 7);
+    CHECK(strcmp(out, "1234567") == 0);
+    CHECK_EQ(pb_utf8_copy(out, 0, "abc"), 0);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), NULL), 0);
+    CHECK(out[0] == '\0');
+
+    CASE("utf8 copy cuts between characters");
+    /* Regression: the byte level copy kept 7 bytes, which is two hanzi and
+     * one stray byte. */
+    repeat(name, sizeof(name), CJK, 12);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), name), 6);
+    CHECK(memcmp(out, CJK CJK, 6) == 0);
+    CHECK(utf8_valid(out));
+    repeat(name, sizeof(name), EMOJI, 12);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), name), 4);
+    CHECK(memcmp(out, EMOJI, 4) == 0);
+    CHECK(utf8_valid(out));
+    repeat(name, sizeof(name), "ab" CJK, 6);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), name), 7);
+    CHECK(strcmp(out, "ab" CJK "ab") == 0);
+
+    CASE("utf8 copy drops stray bytes");
+    /* The character itself is whole, only the bytes after it are stray, so
+     * the copy keeps everything up to the first byte that starts nothing. */
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "ab" CJK "\x80\x80"), 5);
+    CHECK(strcmp(out, "ab" CJK) == 0);
+    CHECK(utf8_valid(out));
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "ab" CJK "\xe7\x8e"), 5);
+    CHECK(strcmp(out, "ab" CJK) == 0);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "ab\xc0"), 2);
+    CHECK(strcmp(out, "ab") == 0);
+    CHECK_EQ(pb_utf8_copy(out, sizeof(out), "\x80\x80"), 0);
+    CHECK(out[0] == '\0');
+
+    CASE("lobby keeps a long nickname valid");
+    /* The input box allows 12 characters, the field holds 23 bytes. */
+    static char scratch[16384];
+    static pb_lobby_t lobby;
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    repeat(name, sizeof(name), CJK, 12);
+    uint8_t conn = pb_lobby_connect(&lobby, name, NULL);
+    CHECK(conn < PB_MAX_CONNS);
+    CHECK(utf8_valid(lobby.conns[conn].name));
+    CHECK_EQ(strlen(lobby.conns[conn].name), 21); /* seven hanzi */
+    CHECK(strncmp(lobby.conns[conn].name, name, 21) == 0);
+
+    repeat(name, sizeof(name), EMOJI, 12);
+    CHECK(pb_lobby_set_name(&lobby, conn, name));
+    CHECK(utf8_valid(lobby.conns[conn].name));
+    CHECK_EQ(strlen(lobby.conns[conn].name), 20); /* five emoji */
+
+    repeat(name, sizeof(name), CJK, 12);
+    uint8_t again = pb_lobby_reconnect(&lobby, lobby.conns[conn].token, name);
+    CHECK_EQ(again, conn);
+    CHECK(utf8_valid(lobby.conns[conn].name));
+    CHECK_EQ(strlen(lobby.conns[conn].name), 21);
+
+    /* The room view is a WebSocket text frame: every byte of it must be
+     * valid, or the whole room is disconnected. */
+    uint8_t room = pb_lobby_create_room(&lobby, conn, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    /* The ws layer answers a create with a sync, which is what pushes the
+     * snapshot to the creator. */
+    pb_lobby_sync(&lobby, room);
+    CHECK(net.count[conn] > 0);
+    for (int i = 0; i < net.count[conn] && i < 24; i++) {
+        CHECK(utf8_valid(net.msgs[conn][i]));
+    }
+    CHECK(has_msg(&net, conn, lobby.conns[conn].name));
+    CHECK(has_msg(&net, conn, "\"t\":\"room\""));
+    CHECK(utf8_valid(lobby.rooms[room].seat[lobby.conns[conn].seat].name));
+
+    CASE("records keep a long nickname valid");
+    pb_records_t recs;
+    pb_records_init(&recs);
+    repeat(name, sizeof(name), EMOJI, 12);
+    char line[512];
+    pb_json_t j;
+    pb_json_init(&j, line, sizeof(line));
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "players");
+    pb_json_arr_open(&j);
+    pb_json_obj_open(&j);
+    pb_json_key(&j, "name");
+    pb_json_str(&j, name);
+    pb_json_key(&j, "score");
+    pb_json_int(&j, 10);
+    pb_json_key(&j, "robot");
+    pb_json_bool(&j, false);
+    pb_json_key(&j, "place");
+    pb_json_int(&j, 1);
+    pb_json_obj_close(&j);
+    pb_json_arr_close(&j);
+    pb_json_obj_close(&j);
+    pb_record_t back;
+    CHECK(pb_record_from_line(&back, line));
+    CHECK(utf8_valid(back.players[0].name));
+    CHECK_EQ(strlen(back.players[0].name), 20);
+    CHECK(pb_records_add(&recs, &back) != NULL);
+
+    pb_leaderboard_entry_t entries[4];
+    CHECK_EQ(pb_leaderboard_build(&recs, entries, 4, 8), 1);
+    CHECK(utf8_valid(entries[0].name));
+    CHECK_EQ(strlen(entries[0].name), 20);
+    CHECK_EQ(entries[0].total_score, 10);
+
+    CASE("utf8 names drop control characters");
+    /* Regression: a name of control characters used to be stored verbatim, and
+     * JSON turns each byte into a six-byte \u00xx escape. A full record then
+     * outgrew the flash line buffer and the whole match was silently dropped
+     * from the history. */
+    char ctrl[64];
+    for (int i = 0; i < 23; i++) {
+        ctrl[i] = (char)(i + 1); /* 0x01 .. 0x17 */
+    }
+    ctrl[23] = '\0';
+    CHECK_EQ(pb_utf8_copy_name(out, sizeof(out), ctrl), 0);
+    CHECK(out[0] == '\0');
+    CHECK_EQ(pb_utf8_copy_name(out, sizeof(out), "a\tb\nc\x7f" "d"), 4);
+    CHECK(strcmp(out, "abcd") == 0);
+    /* Filtering must not disturb ordinary text, including multi-byte ones. */
+    CHECK_EQ(pb_utf8_copy_name(out, sizeof(out), "a" CJK "b"), 5);
+    CHECK(strcmp(out, "a" CJK "b") == 0);
+
+    CASE("a record of nasty names still fits one flash line");
+    /* 8 seats, every name 23 quotes: each becomes a two-byte escape. This is
+     * the longest line a stored record can produce. */
+    pb_record_t worst;
+    memset(&worst, 0, sizeof(worst));
+    worst.player_count = PB_RECORD_PLAYERS;
+    worst.winner_seat = 255;
+    worst.rounds = 65535;
+    worst.game = 255;
+    for (int p = 0; p < PB_RECORD_PLAYERS; p++) {
+        worst.players[p].score = -2147483647 - 1;
+        worst.players[p].robot = true;
+        worst.players[p].place = 255;
+        memset(worst.players[p].name, '"', PB_RECORD_NAME - 1);
+        worst.players[p].name[PB_RECORD_NAME - 1] = '\0';
+    }
+    static char long_line[2048];
+    size_t worst_n = pb_record_to_line(&worst, long_line, sizeof(long_line));
+    CHECK(worst_n > 0);
+    /* PB_RECORD_LINE_MAX lives in the device layer; the pure core cannot see
+     * it, so the number is asserted here to keep the two in step. */
+    CHECK(worst_n + 2 < 1024);
+    pb_record_t worst_back;
+    CHECK(pb_record_from_line(&worst_back, long_line));
+    CHECK_EQ(worst_back.player_count, PB_RECORD_PLAYERS);
+    CHECK_EQ(strlen(worst_back.players[0].name), PB_RECORD_NAME - 1);
 }
 
 static void test_lobby(void)
@@ -2132,6 +2812,10 @@ static void test_lobby(void)
     CHECK(lobby.rooms[room].seat[seated].robot);
     /* carol's seat became a robot, so only alice is left at the table. */
     CHECK_EQ(lobby.rooms[room].human_count, 1);
+    /* ... but the seat is not a robot *player*: carol was dealt in and her name
+     * stays on the seat, so the hand's score must still reach her. */
+    CHECK(lobby.rooms[room].seat[seated].departed);
+    CHECK(strcmp(lobby.rooms[room].seat[seated].name, "carol") == 0);
 
     CASE("lobby room close on last human");
     pb_lobby_leave_room(&lobby, a);
@@ -2159,6 +2843,90 @@ static void test_lobby(void)
     CHECK(board[0] == '[');
 }
 
+static void test_lobby_empty_room(void)
+{
+    CASE("abandoned room is recycled after the idle ttl");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    uint64_t now = 1000;
+    pb_lobby_tick(&lobby, now);
+
+    uint8_t a = pb_lobby_connect(&lobby, "alice", NULL);
+    uint8_t b = pb_lobby_connect(&lobby, "bob", NULL);
+    uint8_t c = pb_lobby_connect(&lobby, "carol", NULL);
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK(pb_lobby_join_room(&lobby, b, room, NULL));
+    CHECK(pb_lobby_join_room(&lobby, c, room, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, a, true, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, b, true, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, c, true, NULL));
+    CHECK(pb_lobby_start(&lobby, a, NULL));
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+
+    /* Every player drops mid-hand. The seats are held for the reconnect
+     * window; after that robots take them over and finish the hand. */
+    pb_lobby_disconnect(&lobby, a);
+    pb_lobby_disconnect(&lobby, b);
+    pb_lobby_disconnect(&lobby, c);
+    CHECK(lobby.rooms[room].used);
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+
+    now += PB_RECONNECT_WINDOW_MS + 2000;
+    pb_lobby_tick(&lobby, now);
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+    CHECK(lobby.rooms[room].seat[0].robot);
+    CHECK_EQ(lobby.rooms[room].human_count, 0);
+
+    /* The robots play the hand out. */
+    int guard = 0;
+    while (lobby.rooms[room].state == PB_ROOM_PLAYING && guard++ < 2000) {
+        now += 200;
+        pb_lobby_tick(&lobby, now);
+    }
+    CHECK(lobby.rooms[room].state == PB_ROOM_SETTLED);
+    CHECK(pb_records_count(&lobby.records) >= 1);
+
+    /* Regression: such a table used to stay open forever. Every seat was a
+     * robot by then, so no reconnection reservation ever expired and nothing
+     * else closed the room: it sat in SETTLED with used=1 and human_count=0,
+     * and two of them exhausted the two room slots. */
+    CASE("a settled room nobody returns to is recycled");
+    CHECK(lobby.rooms[room].used);
+    now += 1000;
+    pb_lobby_tick(&lobby, now);
+    CHECK(lobby.rooms[room].used);
+    CHECK_EQ(lobby.rooms[room].empty_since_ms, now); /* the timer starts here */
+
+    now += PB_EMPTY_ROOM_TTL_MS - 1000;
+    pb_lobby_tick(&lobby, now);
+    CHECK(lobby.rooms[room].used); /* still inside the ttl */
+
+    now += 1000;
+    pb_lobby_tick(&lobby, now);
+    CHECK(!lobby.rooms[room].used);
+
+    /* The slot is reusable. */
+    uint8_t d = pb_lobby_connect(&lobby, "dave", NULL);
+    uint8_t again = pb_lobby_create_room(&lobby, d, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(again < PB_MAX_ROOMS);
+    CHECK(lobby.rooms[again].used);
+
+    /* A player who is still online at the table keeps it alive. */
+    CASE("a live table is not swept");
+    now += PB_EMPTY_ROOM_TTL_MS * 2;
+    pb_lobby_tick(&lobby, now);
+    CHECK(lobby.rooms[again].used);
+    CHECK_EQ(lobby.rooms[again].empty_since_ms, 0u);
+}
+
 static void test_lobby_robot_disabled(void)
 {
     CASE("robots disabled rejects short table");
@@ -2178,6 +2946,77 @@ static void test_lobby_robot_disabled(void)
     CHECK(!pb_lobby_start(&lobby, a, &err));
     CHECK(err != NULL);
     CHECK(lobby.rooms[room].state == PB_ROOM_WAITING);
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* A seat whose human left mid-hand is played by a robot, but the hand's score
+ * still belongs to that player. Regression: it was written into the record as a
+ * robot, so the leaderboard silently skipped somebody who was dealt in. */
+static void test_lobby_departed_seat(void)
+{
+    CASE("a departed seat still scores");
+    static char scratch[16384];
+    static fake_net_t net;
+    fake_reset(&net);
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    static pb_lobby_t lobby;
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = false;
+    cfg.robot_fill_delay_s = 0;
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+    uint8_t a = pb_lobby_connect(&lobby, "amy", NULL);
+    uint8_t b = pb_lobby_connect(&lobby, "ben", NULL);
+    uint8_t c = pb_lobby_connect(&lobby, "cid", NULL);
+    CHECK(a < PB_MAX_CONNS && b < PB_MAX_CONNS && c < PB_MAX_CONNS);
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 10);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK(pb_lobby_join_room(&lobby, b, room, NULL));
+    CHECK(pb_lobby_join_room(&lobby, c, room, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, b, true, NULL));
+    CHECK(pb_lobby_set_ready(&lobby, c, true, NULL));
+    CHECK(pb_lobby_start(&lobby, a, NULL));
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+
+    uint8_t seat_c = lobby.conns[c].seat;
+    pb_lobby_leave_room(&lobby, c);
+    CHECK(lobby.rooms[room].state == PB_ROOM_PLAYING);
+    CHECK(lobby.rooms[room].seat[seat_c].robot);    /* a robot finishes the hand */
+    CHECK(lobby.rooms[room].seat[seat_c].departed); /* but it is still cid's seat */
+    CHECK(strcmp(lobby.rooms[room].seat[seat_c].name, "cid") == 0);
+
+    uint64_t now = 1000;
+    int guard = 0;
+    while (lobby.rooms[room].state == PB_ROOM_PLAYING && guard++ < 4000) {
+        now += 500;
+        pb_lobby_tick(&lobby, now);
+    }
+    CHECK(lobby.rooms[room].state == PB_ROOM_SETTLED);
+    CHECK(pb_records_count(&lobby.records) >= 1);
+
+    pb_record_t *last = NULL;
+    CHECK_EQ(pb_records_latest(&lobby.records, &last, 1), 1);
+    bool cid_scored = false;
+    for (int p = 0; p < last->player_count; p++) {
+        if (strcmp(last->players[p].name, "cid") == 0) {
+            cid_scored = true;
+            CHECK(!last->players[p].robot);
+        }
+    }
+    CHECK(cid_scored);
+
+    /* ... and the leaderboard therefore lists cid. */
+    pb_leaderboard_entry_t board[8];
+    int n = pb_leaderboard_build(&lobby.records, board, 8, 50);
+    bool cid_listed = false;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(board[i].name, "cid") == 0) {
+            cid_listed = true;
+        }
+    }
+    CHECK(cid_listed);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2213,9 +3052,72 @@ static void test_lobby_mahjong_switch(void)
 
 /* ------------------------------------------------------------------------- */
 
-/* Connection admission / eviction policy. The cases below encode the two
- * mistakes that are expensive on the device: dropping a seated player, and
- * preferring an idle player over a socket that never joined the game at all. */
+/* Stake levels are a menu offered by the lobby, not a free number, and each
+ * ruleset gives the number a different meaning. A hand-written client used to
+ * get any value accepted, including 65535, which then flowed straight into the
+ * settlement maths and could overflow the int32 score. */
+static void test_lobby_stake_snap(void)
+{
+    static char scratch[16384];
+    static fake_net_t net;
+    static pb_lobby_t lobby;
+    pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+    pb_config_t cfg;
+    pb_config_defaults(&cfg);
+    cfg.robot_confirm_required = false;
+
+    CASE("create_room keeps a stake that is an offered level");
+    fake_reset(&net);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    uint8_t a = pb_lobby_connect(&lobby, "a", NULL);
+    uint8_t room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 5);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 5);
+
+    CASE("create_room snaps a stake that is not a level");
+    fake_reset(&net);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    a = pb_lobby_connect(&lobby, "a", NULL);
+    /* 65535 is above every level: it lands on the highest one (10). */
+    room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 65535);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 10);
+
+    fake_reset(&net);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    a = pb_lobby_connect(&lobby, "a", NULL);
+    /* Between two levels the closest lower one wins, so nobody is charged more
+     * than they asked for. */
+    room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 3);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 2);
+
+    CASE("create_room falls back to the game's own levels");
+    fake_reset(&net);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    a = pb_lobby_connect(&lobby, "a", NULL);
+    /* An omitted stake is the cheapest table of *that* game: 1 for Dou Dizhu,
+     * 5 for Zha Jin Hua. One shared default would be wrong in both. */
+    room = pb_lobby_create_room(&lobby, a, PB_GAME_DOUDIZHU, 3, 0);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 1);
+
+    fake_reset(&net);
+    CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+    a = pb_lobby_connect(&lobby, "z", NULL);
+    room = pb_lobby_create_room(&lobby, a, PB_GAME_ZHAJINHUA, 3, 0);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 5);
+    /* ... and a stake below the cheapest level still lands on the cheapest
+     * level, never on something the table cannot afford to play. */
+    uint8_t b = pb_lobby_connect(&lobby, "y", NULL);
+    room = pb_lobby_create_room(&lobby, b, PB_GAME_ZHAJINHUA, 3, 2);
+    CHECK(room < PB_MAX_ROOMS);
+    CHECK_EQ(lobby.rooms[room].stake, 5);
+}
+
+/* ------------------------------------------------------------------------- */
+
 static void test_client_policy(void)
 {
     CASE("idle timeout conversion and disable switch");
@@ -2472,6 +3374,8 @@ int main(void)
     test_guandan();
     fprintf(stderr, "== test_mahjong\n");
     test_mahjong();
+    fprintf(stderr, "== test_game_places\n");
+    test_game_places();
     fprintf(stderr, "== test_niuniu\n");
     test_niuniu();
     fprintf(stderr, "== test_niuniu_round\n");
@@ -2482,12 +3386,20 @@ int main(void)
     test_json();
     fprintf(stderr, "== test_records\n");
     test_records();
+    fprintf(stderr, "== test_utf8_names\n");
+    test_utf8_names();
     fprintf(stderr, "== test_lobby\n");
     test_lobby();
+    fprintf(stderr, "== test_lobby_empty_room\n");
+    test_lobby_empty_room();
     fprintf(stderr, "== test_lobby_robot_disabled\n");
     test_lobby_robot_disabled();
+    fprintf(stderr, "== test_lobby_departed_seat\n");
+    test_lobby_departed_seat();
     fprintf(stderr, "== test_lobby_mahjong_switch\n");
     test_lobby_mahjong_switch();
+    fprintf(stderr, "== test_lobby_stake_snap\n");
+    test_lobby_stake_snap();
     fprintf(stderr, "== test_client_policy\n");
     test_client_policy();
     fprintf(stderr, "== test_client_ap_idle\n");

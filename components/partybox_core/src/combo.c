@@ -265,9 +265,29 @@ bool pb_combo_parse(pb_cards_t cards, const pb_combo_rules_t *rules, pb_combo_t 
         /* Two pairs may still be a pair straight, keep looking. */
         break;
     case 5:
-        if (max_count == 3 && rules->allow_triple_pair) {
-            combo_set(out, PB_COMBO_TRIPLE_PAIR, max_rank, 1, cards);
-            return true;
+        if (rules->allow_triple_pair) {
+            /* Exactly a triple plus a pair (333 + 44). The old test only looked
+             * at the largest group, so a triple with two different kickers
+             * (333 + 4 + 5) was accepted as a triple pair and could then beat
+             * a real 333 + 44. */
+            int groups = 0;
+            int triple = -1;
+            int pair = -1;
+            for (int r = 0; r < PB_RANK_COUNT; r++) {
+                if (counts[r] == 0) {
+                    continue;
+                }
+                groups++;
+                if (counts[r] == 3) {
+                    triple = r;
+                } else if (counts[r] == 2) {
+                    pair = r;
+                }
+            }
+            if (groups == 2 && triple >= 0 && pair >= 0) {
+                combo_set(out, PB_COMBO_TRIPLE_PAIR, (uint8_t)triple, 1, cards);
+                return true;
+            }
         }
         break;
     default:
@@ -455,12 +475,20 @@ bool pb_combo_beats(const pb_combo_t *candidate, const pb_combo_t *prev,
 
 #define PB_MAX_PLAYS 512
 
+/* Appends one candidate. Only plays that were actually stored are counted, so
+ * the return value of pb_combo_find_plays() is always <= out_max and callers
+ * can loop over it without running past their array. A NULL `out` only counts. */
 static void push(pb_combo_t *out, int out_max, int *n, pb_combo_type_t type,
                  uint8_t main, uint8_t chain, pb_cards_t cards)
 {
-    if (out && *n < out_max) {
-        combo_set(&out[*n], type, main, chain, cards);
+    if (!out) {
+        (*n)++;
+        return;
     }
+    if (*n >= out_max) {
+        return;
+    }
+    combo_set(&out[*n], type, main, chain, cards);
     (*n)++;
 }
 
@@ -529,14 +557,23 @@ int pb_combo_find_plays(pb_cards_t hand, const pb_combo_t *prev,
         if (counts[r] >= rules->bomb_min_count && rules->allow_bomb) {
             pb_cards_t bomb = 0;
             pb_cards_take_lowest(hand & pb_rank_mask((uint8_t)r), rules->bomb_min_count, &bomb);
-            if (!prev || prev->type == PB_COMBO_NONE || prev->type == PB_COMBO_BOMB) {
-                if (prev && prev->type == PB_COMBO_BOMB &&
-                    !(counts[r] > prev->count ||
-                      (counts[r] == prev->count && r > prev->main_rank))) {
-                    /* fallthrough */
-                } else {
-                    push(out, out_max, &n, PB_COMBO_BOMB, (uint8_t)r, 1, bomb);
-                }
+            /* A bomb beats any non bomb trick, so it belongs in the candidate
+             * list of a player who is following too - the old test only offered
+             * bombs while leading or answering another bomb, which meant neither
+             * the hint button nor the robot ever played one. */
+            bool can_beat;
+            if (!prev || prev->type == PB_COMBO_NONE) {
+                can_beat = true;
+            } else if (prev->type == PB_COMBO_ROCKET) {
+                can_beat = false; /* nothing beats the rocket, not even a bomb */
+            } else if (prev->type == PB_COMBO_BOMB) {
+                can_beat = counts[r] > prev->count ||
+                           (counts[r] == prev->count && r > prev->main_rank);
+            } else {
+                can_beat = true;
+            }
+            if (can_beat) {
+                push(out, out_max, &n, PB_COMBO_BOMB, (uint8_t)r, 1, bomb);
             }
         }
     }

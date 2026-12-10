@@ -1224,12 +1224,18 @@
     var list = $('resultList');
     list.innerHTML = '';
     var players = msg.players || [];
-    var top = players.slice().sort(function (a, b) { return a.place - b.place; });
+    /* A Mahjong draw (流局) settles no win, so every place arrives as 0. Do not
+     * dress that up as a ranking: sort the unranked seats by seat number and
+     * print the name alone instead of "0. name". */
+    var ranked = players.some(function (p) { return p.place > 0; });
+    var top = players.slice().sort(function (a, b) {
+      return ranked ? (a.place - b.place) : (a.seat - b.seat);
+    });
     top.forEach(function (p) {
       var li = document.createElement('li');
       if (p.place === 1) { li.className = 'win'; }
       var l = document.createElement('span');
-      l.textContent = p.place + '. ' + p.name;
+      l.textContent = ranked ? (p.place + '. ' + p.name) : p.name;
       var d = document.createElement('span');
       d.className = 'delta ' + (p.delta >= 0 ? 'pos' : 'neg');
       d.textContent = (p.delta > 0 ? '+' : '') + p.delta + '（总分 ' + p.total + '）';
@@ -1240,7 +1246,8 @@
     var you = (S.room && S.room.you) ? S.room.you.seat : -1;
     var mine = players[you];
     $('resultTitle').textContent = mine ?
-      (mine.place === 1 ? '你赢了！' : '本局第 ' + mine.place + ' 名') : '本局结束';
+      (!ranked ? '本局流局' : (mine.place === 1 ? '你赢了！' : '本局第 ' + mine.place + ' 名')) :
+      '本局结束';
 
     /* Only the host can open the next hand, so do not offer the button to
      * everybody else: they get a "not the host" error from the server. */

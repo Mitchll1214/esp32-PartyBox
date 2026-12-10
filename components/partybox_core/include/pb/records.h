@@ -57,6 +57,12 @@ int pb_records_latest(const pb_records_t *r, pb_record_t **out, int max);
 /* Serialise all records as a JSON array (newest first). */
 size_t pb_records_to_json(const pb_records_t *r, char *out, size_t cap, int max);
 
+/* Serialise the `index`-th record (0 = newest) as one JSON object, so a caller
+ * can stream the history one entry at a time instead of sizing a buffer for the
+ * worst case. Returns 0 and an empty buffer when the entry does not fit;
+ * nothing half-written is ever handed out. */
+size_t pb_records_nth_json(const pb_records_t *r, int index, char *out, size_t cap);
+
 /* Single record as one JSON object on one line (used for append-only flash
  * storage, one record per line). Returns bytes written excluding NUL. */
 size_t pb_record_to_line(const pb_record_t *rec, char *out, size_t cap);

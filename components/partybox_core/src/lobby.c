@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "pb/utf8.h"
+
 /* --------------------------------------------------------------------------
  * Small helpers
  * -------------------------------------------------------------------------- */
@@ -29,19 +31,12 @@ static const char *room_state_name(pb_room_state_t s)
     }
 }
 
+/* A name that does not fit is shortened to its last whole character, never
+ * cut in half: half a character is invalid UTF-8 everywhere it is echoed.
+ * Control characters are dropped as well; see pb_utf8_copy_name(). */
 static void copy_name(char *dst, size_t cap, const char *src)
 {
-    if (cap == 0) {
-        return;
-    }
-    size_t n = 0;
-    if (src) {
-        while (src[n] && n + 1 < cap) {
-            dst[n] = src[n];
-            n++;
-        }
-    }
-    dst[n] = '\0';
+    pb_utf8_copy_name(dst, cap, src);
 }
 
 static pb_room_t *room_of_conn(pb_lobby_t *l, uint8_t conn)
@@ -721,6 +716,31 @@ void pb_lobby_set_entropy(pb_lobby_t *l, uint64_t entropy)
     }
 }
 
+/* Stake levels are a menu, not a free number: the client is offered the four
+ * configured levels for that game, and each ruleset gives the number a
+ * different meaning. A hand-written client used to slip any value in (65535
+ * was accepted and then multiplied into the settlement), so anything that is
+ * not one of the four levels is rounded down to the closest level below it,
+ * and below the lowest level the lowest one wins. */
+static uint16_t stake_snap(const pb_config_t *cfg, pb_game_id_t game, uint16_t stake)
+{
+    uint16_t lowest = pb_config_stake(cfg, game, 0);
+    if (stake == 0) {
+        return lowest; /* omitted means "this game's cheapest table" */
+    }
+    uint16_t pick = lowest;
+    for (uint8_t i = 0; i < PB_STAKE_LEVELS; i++) {
+        uint16_t level = pb_config_stake(cfg, game, i);
+        if (level == stake) {
+            return stake;
+        }
+        if (level <= stake && level > pick) {
+            pick = level;
+        }
+    }
+    return pick;
+}
+
 uint8_t pb_lobby_create_room(pb_lobby_t *l, uint8_t conn, pb_game_id_t game, uint8_t seats,
                              uint16_t stake)
 {
@@ -755,7 +775,7 @@ uint8_t pb_lobby_create_room(pb_lobby_t *l, uint8_t conn, pb_game_id_t game, uin
         r->used = true;
         r->game = game;
         r->seats = seats;
-        r->stake = stake ? stake : pb_config_stake(&l->cfg, game, 0);
+        r->stake = stake_snap(&l->cfg, game, stake);
         r->state = PB_ROOM_WAITING;
         r->host_seat = 0;
         pb_room_seat_t *host = &r->seat[0];
@@ -860,10 +880,7 @@ void pb_lobby_close_room(pb_lobby_t *l, uint8_t room_id, const char *reason)
         if (!p->occupied || p->robot) {
             continue;
         }
-        if (p->conn >= PB_MAX_CONNS && p->conn != 0xFF) {
-            continue;
-        }
-        if (p->conn >= PB_MAX_CONNS) {
+        if (p->conn == 0xFF || p->conn >= PB_MAX_CONNS) {
             continue;
         }
         pb_json_t j = msg_begin(l);
@@ -903,13 +920,17 @@ void pb_lobby_leave_room(pb_lobby_t *l, uint8_t conn)
 
     if (r->state == PB_ROOM_PLAYING) {
         /* Leaving mid-hand: a robot takes over the seat so the others can
-         * finish the hand; the score stays with the seat. */
+         * finish the hand; the score stays with the seat. `departed` keeps the
+         * seat from being written into the record as a robot, which would drop
+         * this hand's score from the leaderboard even though the player was
+         * dealt in and the seat still shows their name. */
         uint32_t keep_score = (uint32_t)r->seat[seat].score;
         char keep_name[PB_NAME_MAX];
         copy_name(keep_name, sizeof(keep_name), r->seat[seat].name);
         room_add_robot(r, seat);
         r->seat[seat].score = (int32_t)keep_score;
         copy_name(r->seat[seat].name, sizeof(r->seat[seat].name), keep_name);
+        r->seat[seat].departed = true;
     } else {
         memset(&r->seat[seat], 0, sizeof(r->seat[seat]));
     }
@@ -1194,24 +1215,50 @@ static void room_settle(pb_lobby_t *l, pb_room_t *r)
 
     int32_t deltas[PB_MAX_SEATS];
     uint8_t order[PB_MAX_SEATS];
+    uint8_t places[PB_MAX_SEATS];
     for (uint8_t s = 0; s < r->seats; s++) {
         deltas[s] = pb_game_score(&r->game_state, s);
         r->seat[s].last_delta = deltas[s];
         r->seat[s].score += deltas[s];
         order[s] = s;
     }
-    /* Rank by this hand's delta, highest first (stable insertion sort). */
-    for (int i = 1; i < r->seats; i++) {
-        uint8_t key = order[i];
-        int j = i - 1;
-        while (j >= 0 && deltas[order[j]] < deltas[key]) {
-            order[j + 1] = order[j];
-            j--;
+    /* The game's own finish order decides the places whenever it has one: in
+     * Guandan the winning pair scores the same as its opponents and the first
+     * player out is not always the top scorer, so ranking by delta handed the
+     * win to the wrong seat (and split a winning team). Zhajinhua and Niu Niu
+     * have no ranking of their own and fall back to the score. */
+    if (pb_game_places(&r->game_state, places)) {
+        /* All zero means the round produced no result at all (a Mahjong draw):
+         * keep place 0 so nobody is shown a rank and the leaderboard credits no
+         * victory. Turning it into "last place" would still name a winner. */
+        bool ranked = false;
+        for (uint8_t s = 0; s < r->seats; s++) {
+            if (places[s] != 0) {
+                ranked = true;
+                break;
+            }
         }
-        order[j + 1] = key;
-    }
-    for (int i = 0; i < r->seats; i++) {
-        r->seat[order[i]].place = (uint8_t)(i + 1);
+        for (uint8_t s = 0; s < r->seats; s++) {
+            if (!ranked) {
+                r->seat[s].place = 0;
+            } else {
+                r->seat[s].place = places[s] == 0 ? (uint8_t)(r->seats) : places[s];
+            }
+        }
+    } else {
+        /* Rank by this hand's delta, highest first (stable insertion sort). */
+        for (int i = 1; i < r->seats; i++) {
+            uint8_t key = order[i];
+            int j = i - 1;
+            while (j >= 0 && deltas[order[j]] < deltas[key]) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = key;
+        }
+        for (int i = 0; i < r->seats; i++) {
+            r->seat[order[i]].place = (uint8_t)(i + 1);
+        }
     }
 
     /* Guandan carries the level the winning team reached into the next hand;
@@ -1232,7 +1279,10 @@ static void room_settle(pb_lobby_t *l, pb_room_t *r)
     for (uint8_t s = 0; s < r->seats; s++) {
         copy_name(rec.players[s].name, PB_RECORD_NAME, r->seat[s].name);
         rec.players[s].score = deltas[s];
-        rec.players[s].robot = r->seat[s].robot;
+        /* A seat a human left mid-hand is played by a robot but is not a robot
+         * seat: recording it as one made the leaderboard skip this hand's score
+         * for a player who was dealt in and whose name is still on the seat. */
+        rec.players[s].robot = r->seat[s].robot && !r->seat[s].departed;
         rec.players[s].place = r->seat[s].place;
     }
     pb_record_t *stored = pb_records_add(&l->records, &rec);
@@ -1318,6 +1368,30 @@ void pb_lobby_tick(pb_lobby_t *l, uint64_t now_ms)
                 break;
             }
             pb_lobby_sync(l, r->id);
+        }
+        if (!r->used) {
+            continue; /* releasing an expired seat closed the room */
+        }
+        /* Empty-room sweep. A table nobody is online at cannot be played, and
+         * a table nobody returns to keeps one of the two room slots forever.
+         * The timer only runs while no human is connected; a player who comes
+         * back through the reconnect window resets it. */
+        uint8_t online = 0;
+        for (uint8_t s = 0; s < r->seats; s++) {
+            const pb_room_seat_t *seat = &r->seat[s];
+            if (seat->occupied && !seat->robot && seat->connected) {
+                online++;
+            }
+        }
+        if (online == 0 && r->state != PB_ROOM_PLAYING) {
+            if (r->empty_since_ms == 0) {
+                r->empty_since_ms = now_ms;
+            } else if (now_ms - r->empty_since_ms >= PB_EMPTY_ROOM_TTL_MS) {
+                pb_lobby_close_room(l, r->id, "房间已关闭：长时间没有玩家");
+                continue;
+            }
+        } else {
+            r->empty_since_ms = 0;
         }
         if (r->state == PB_ROOM_PLAYING) {
             if (pb_game_over(&r->game_state)) {
@@ -1467,6 +1541,8 @@ void pb_lobby_leaderboard_json(const pb_lobby_t *l, char *out, size_t cap, int m
     pb_json_init(&j, out, cap);
     pb_json_arr_open(&j);
     for (int i = 0; i < n; i++) {
+        pb_json_mark_t mark;
+        pb_json_save(&j, &mark);
         pb_json_obj_open(&j);
         pb_json_key(&j, "name");
         pb_json_str(&j, entries[i].name);
@@ -1477,6 +1553,12 @@ void pb_lobby_leaderboard_json(const pb_lobby_t *l, char *out, size_t cap, int m
         pb_json_key(&j, "wins");
         pb_json_int(&j, entries[i].wins);
         pb_json_obj_close(&j);
+        if (j.overflow) {
+            /* Keep the array valid: a half-written entry is worse than a
+             * shorter leaderboard. */
+            pb_json_restore(&j, &mark);
+            break;
+        }
     }
     pb_json_arr_close(&j);
 }
@@ -1498,6 +1580,13 @@ void pb_lobby_record_names_json(const pb_lobby_t *l, char *out, size_t cap, int 
     /* A party box never sees many distinct players; a small stack array keeps
      * the seen-set without an allocation. */
     enum { NAMES_MAX = 24 };
+    if (!out || cap < 3) {
+        /* Too small even for "[]": report nothing rather than half an array. */
+        if (out && cap) {
+            out[0] = '\0';
+        }
+        return;
+    }
     pb_json_t j;
     pb_json_init(&j, out, cap);
     pb_json_arr_open(&j);
@@ -1527,7 +1616,16 @@ void pb_lobby_record_names_json(const pb_lobby_t *l, char *out, size_t cap, int 
                     continue;
                 }
                 snprintf(seen[n], sizeof(seen[n]), "%s", name);
+                pb_json_mark_t mark;
+                pb_json_save(&j, &mark);
                 pb_json_str(&j, name);
+                if (j.overflow) {
+                    /* This name did not fit: drop it whole so the array keeps
+                     * its closing bracket and stays parseable. */
+                    pb_json_restore(&j, &mark);
+                    pb_json_arr_close(&j);
+                    return;
+                }
                 n++;
             }
         }

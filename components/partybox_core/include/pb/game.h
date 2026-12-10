@@ -114,6 +114,19 @@ bool pb_game_over(const pb_game_t *g);
 int32_t pb_game_score(const pb_game_t *g, uint8_t seat);
 uint8_t pb_game_winner(const pb_game_t *g);
 
+/* Final places of the round, `places[seat]` = 1..seats with 1 for first.
+ *
+ * The value comes from the game's own notion of order (the finish order of
+ * Pao De Kuai and Guandan, the hu order of Mahjong, the landlord of Dou Dizhu)
+ * rather than from the score, because the two disagree: in Guandan the winning
+ * team can score the same as its losing opponents' unit and the first player
+ * out is not always the highest scorer. Both members of a winning Guandan team
+ * get place 1 (they won together).
+ *
+ * Returns false when the game has no ranking of its own (Zhajinhua, Niu Niu);
+ * the caller then ranks by score. */
+bool pb_game_places(const pb_game_t *g, uint8_t *places);
+
 /* Number of cards a seat still holds. */
 uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat);
 

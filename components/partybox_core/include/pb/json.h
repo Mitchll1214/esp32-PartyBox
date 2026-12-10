@@ -39,6 +39,20 @@ void pb_json_obj_close(pb_json_t *j);
 void pb_json_arr_open(pb_json_t *j);
 void pb_json_arr_close(pb_json_t *j);
 
+/* Savepoint inside an array or object: a caller that writes one element at a
+ * time can drop that element again when it did not fit, so whatever survives
+ * stays valid JSON instead of ending mid-value. */
+typedef struct {
+    size_t len;
+    bool need_comma;
+} pb_json_mark_t;
+
+void pb_json_save(const pb_json_t *j, pb_json_mark_t *mark);
+
+/* Trim the output back to `mark` and clear the overflow flag, so the caller can
+ * close the enclosing structure and emit a shorter but complete document. */
+void pb_json_restore(pb_json_t *j, const pb_json_mark_t *mark);
+
 /* Length of the emitted text (may be less than cap when truncated). */
 static inline size_t pb_json_len(const pb_json_t *j)
 {

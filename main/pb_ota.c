@@ -17,6 +17,10 @@ static const char *TAG = "pb_ota";
 
 #define OTA_CHUNK 4096
 #define OTA_REBOOT_DELAY_MS 1500
+/* A firmware image is large; a stalled upload must not hold the single httpd
+ * task forever. Each timeout is about the recv timeout (10 s), and the budget
+ * is per chunk, so real progress refills it. */
+#define OTA_RECV_TIMEOUT_RETRIES 5
 
 static const pb_config_t *s_cfg;
 
@@ -83,12 +87,24 @@ static esp_err_t ota_upload(httpd_req_t *req)
 
     static char chunk[OTA_CHUNK];
     size_t remaining = (size_t)req->content_len;
+    int timeouts = 0;
     while (remaining > 0) {
         size_t want = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
         int got = httpd_req_recv(req, chunk, want);
         if (got == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
+            if (++timeouts <= OTA_RECV_TIMEOUT_RETRIES) {
+                continue;
+            }
+            /* The uploader stopped talking. Abort rather than spin: this
+             * handler runs on the single httpd task. */
+            ESP_LOGE(TAG, "upload stalled: %d timeouts with %u bytes left", timeouts,
+                     (unsigned)remaining);
+            esp_ota_abort(handle);
+            pb_storage_set_ota_status("aborted");
+            return send_text(req, "408 Request Timeout",
+                             "{\"ok\":false,\"error\":\"传输超时，已回滚\"}");
         }
+        timeouts = 0; /* a chunk arrived: the retry budget is fresh */
         if (got <= 0) {
             ESP_LOGE(TAG, "recv failed (%d) with %u bytes left", got, (unsigned)remaining);
             esp_ota_abort(handle);
