@@ -40,13 +40,15 @@ void pb_pdk_start(pb_pdk_t *g, const pb_pdk_config_t *cfg, uint64_t seed)
     pb_rng_seed(&rng, seed);
     uint8_t order[PB_CARD_COUNT];
     pb_cards_t deck = pb_shuffle_cards(&rng, pdk_deck(&g->cfg), order, PB_CARD_COUNT);
+    const int n = pb_cards_count(deck);
 
-    uint8_t cards[PB_CARD_COUNT];
-    int n = pb_cards_to_array(deck, cards, PB_CARD_COUNT);
-    /* Any remainder (48 % 3 == 0, 48 % 4 == 0, 52 % 4 == 0 …) goes to the first
-     * seats, one card each, so no card disappears. */
+    /* Deal from `order`, the shuffled sequence itself: re-deriving the order
+     * from the returned bitmap sorted the cards again, so every hand was the
+     * same arithmetic progression. Any remainder (48 % 3 == 0, 48 % 4 == 0,
+     * 52 % 4 == 0 …) goes to the first seats, one card each, so no card
+     * disappears. */
     for (int i = 0; i < n; i++) {
-        g->hands[i % g->seats] |= pb_card_bit(cards[i]);
+        g->hands[i % g->seats] |= pb_card_bit(order[i]);
     }
     for (int i = 0; i < g->seats; i++) {
         g->remaining[i] = (uint8_t)pb_cards_count(g->hands[i]);

@@ -590,6 +590,130 @@ static void test_doudizhu_full_game(void)
     CHECK(g.multiplier >= 1);
 }
 
+/* The deal must not be a sorted arithmetic progression. `pb_shuffle_cards()`
+ * returns the shuffled sequence in its `order` out-parameter; re-deriving the
+ * deal from the returned bitmap sorted the cards again, so seat 0 always got
+ * 0,3,6,9,… and the same seed produced the same hand shape for every seat. */
+static void test_doudizhu_deal_is_shuffled(void)
+{
+    CASE("ddz deal is shuffled");
+    pb_ddz_config_t cfg;
+    pb_ddz_config_default(&cfg);
+    cfg.auto_bid = true;
+    pb_ddz_t g;
+    pb_ddz_start(&g, &cfg, 424242);
+
+    /* Cards 0..3 share one rank. A shuffled 17 card hand holding more than two
+     * of any rank is normal; the broken deal gave every seat exactly one card
+     * of every third rank, so the rank histogram was a row of ones. */
+    uint8_t counts[PB_RANK_COUNT];
+    pb_rank_counts(g.hands[0], counts);
+    int ranks_two_or_more = 0;
+    for (int r = 0; r < PB_RANK_COUNT; r++) {
+        if (counts[r] >= 2) {
+            ranks_two_or_more++;
+        }
+    }
+    CHECK(ranks_two_or_more >= 1);
+
+    /* Two different seeds must not deal the same hands. */
+    pb_ddz_t other;
+    pb_ddz_start(&other, &cfg, 424243);
+    bool differs = false;
+    for (int s = 0; s < 3; s++) {
+        if (g.hands[s] != other.hands[s]) {
+            differs = true;
+        }
+    }
+    CHECK(differs);
+}
+
+/* Every play the hint offers has to be accepted by the rule parser. Airplane
+ * wings used to be taken from the body ranks, which produced a "two triples
+ * plus a spare card of the same rank" that pb_combo_parse() rejected - the
+ * server answered the hinted play with "非法牌型". */
+static void test_doudizhu_hint_candidates_are_legal(void)
+{
+    CASE("ddz hint candidates parse");
+    int bad = 0;
+    for (int seed = 1; seed <= 400; seed++) {
+        pb_game_t g;
+        pb_round_rules_t rules;
+        memset(&rules, 0, sizeof(rules));
+        rules.game = PB_GAME_DOUDIZHU;
+        rules.seats = 3;
+        rules.stake = 1;
+        rules.ddz_auto_bid = true;
+        pb_game_start(&g, &rules, (uint64_t)seed * 2654435761u);
+
+        int guard = 0;
+        while (!pb_game_over(&g) && guard++ < 2000) {
+            uint8_t cur = pb_game_current_seat(&g);
+            if (cur == 0xFF) {
+                break;
+            }
+            pb_hint_t plays[24];
+            int n = pb_game_hint(&g, cur, plays, 24);
+            for (int i = 0; i < n; i++) {
+                pb_cards_t cards = 0;
+                for (int k = 0; k < plays[i].count; k++) {
+                    cards |= pb_card_bit(plays[i].ids[k]);
+                }
+                pb_combo_t parsed;
+                if (!pb_combo_parse(cards, pb_combo_rules_doudizhu_default(), &parsed)) {
+                    bad++;
+                }
+            }
+            const char *reason = NULL;
+            if (!pb_game_bot_action(&g, cur, &reason)) {
+                break;
+            }
+        }
+    }
+    CHECK_EQ(bad, 0);
+}
+
+/* The first suggestion must not cut a pair apart when the pair itself is a
+ * legal lead: doing so stranded one low card that could never beat anything,
+ * which is why a hint-follower always ended the hand holding a lone 3. */
+static void test_doudizhu_hint_prefers_keeping_pairs(void)
+{
+    CASE("ddz hint keeps pairs together");
+    pb_game_t g;
+    pb_round_rules_t rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.game = PB_GAME_DOUDIZHU;
+    rules.seats = 3;
+    rules.stake = 1;
+    rules.ddz_auto_bid = true;
+    pb_game_start(&g, &rules, 1);
+
+    /* Hand-built free lead: two 3s, a 4, a 9, a Q and a 2. The pair of 3s is
+     * the only repeat, so a sensible hint leads it instead of a lone 3. */
+    g.u.ddz.phase = PB_DDZ_PHASE_PLAYING;
+    g.u.ddz.hands[0] = (pb_cards_t)0
+                       | pb_card_bit(0) | pb_card_bit(1)   /* 3, 3 */
+                       | pb_card_bit(4)                     /* 4 */
+                       | pb_card_bit(24)                    /* 9 */
+                       | pb_card_bit(40)                    /* Q */
+                       | pb_card_bit(48);                   /* 2 */
+    g.u.ddz.last_player = 0xFF;
+    memset(&g.u.ddz.last_combo, 0, sizeof(g.u.ddz.last_combo));
+
+    pb_hint_t plays[24];
+    int n = pb_game_hint(&g, 0, plays, 24);
+    CHECK(n > 0);
+    CHECK(strcmp(plays[0].type, "pair") == 0);
+    CHECK_EQ(plays[0].count, 2);
+    bool has_three = false;
+    for (int i = 0; i < plays[0].count; i++) {
+        if (plays[0].ids[i] == 0 || plays[0].ids[i] == 1) {
+            has_three = true;
+        }
+    }
+    CHECK(has_three);
+}
+
 /* ------------------------------------------------------------------------- */
 /* paodekuai                                                                 */
 
@@ -2740,6 +2864,74 @@ static void test_lobby(void)
     CHECK(has_msg(&net, a, "\"t\":\"game\""));
     CHECK(has_msg(&net, b, "\"t\":\"room\""));
 
+    CASE("lobby ddz opens with bidding");
+    /* The room used to force ddz_auto_bid, so the landlord appeared out of
+     * nowhere and the player never got to 叫地主. The table now opens in the
+     * bidding phase and every seat bids 0..maxBid. */
+    CHECK(lobby.rooms[room].game_state.kind == PB_GAME_DOUDIZHU);
+    CHECK(lobby.rooms[room].game_state.u.ddz.phase == PB_DDZ_PHASE_BIDDING);
+    CHECK_EQ(lobby.rooms[room].game_state.u.ddz.landlord, 0xFF);
+    CHECK(lobby.rooms[room].game_state.u.ddz.cfg.max_bid >= 1);
+    CHECK_EQ(lobby.rooms[room].game_state.u.ddz.bid_acted, 0);
+
+    /* A human bids 1 on their own turn: the engine takes it and the view stays
+     * coherent (no landlord until the bidding round resolves). */
+    pb_ddz_t *ddz = &lobby.rooms[room].game_state.u.ddz;
+    uint8_t bidder = ddz->current;
+    uint8_t bidder_conn = lobby.rooms[room].seat[bidder].conn;
+    CHECK(bidder_conn < PB_MAX_CONNS);
+    CHECK(pb_lobby_action(&lobby, bidder_conn, "bid", 0, NULL, 1, &err));
+    CHECK((ddz->bid_acted & (1u << bidder)) != 0);
+    CHECK_EQ(ddz->bids[bidder], 1);
+    CHECK_EQ(ddz->bid_leader, bidder);
+    CHECK_EQ(ddz->bid_high, 1);
+
+    /* The other two seats are humans who never act: the tick loop must bid for
+     * them (timeout -> robot) and open the playing phase, otherwise the table
+     * would wait forever on a bidding round nobody finishes. */
+    uint64_t bid_now = 1000;
+    int bid_guard = 0;
+    while (ddz->phase == PB_DDZ_PHASE_BIDDING && bid_guard++ < 40) {
+        bid_now += 40000;
+        pb_lobby_tick(&lobby, bid_now);
+    }
+    CHECK(ddz->phase == PB_DDZ_PHASE_PLAYING);
+    CHECK(ddz->landlord < 3);
+    /* A 3 分 bid ends the round early, so only the minimum is guaranteed. */
+    CHECK(ddz->bid_count >= 1);
+
+    CASE("lobby announces the turn countdown");
+    /* The client cannot invent the deadline: it only learns it from the room
+     * frame. The total has to be the same number the tick loop uses, or the bar
+     * would drain while the turn keeps going. */
+    uint8_t turn_seat = pb_game_current_seat(&lobby.rooms[room].game_state);
+    CHECK(turn_seat < 3);
+    char turn_msg[64];
+    snprintf(turn_msg, sizeof(turn_msg), "\"turnSeat\":%u", (unsigned)turn_seat);
+    CHECK(has_msg(&net, a, turn_msg) || has_msg(&net, b, turn_msg) ||
+          has_msg(&net, c, turn_msg));
+    snprintf(turn_msg, sizeof(turn_msg), "\"turnTotalMs\":%u",
+             (unsigned)(30u * 1000u + PB_TURN_GRACE_MS));
+    CHECK(has_msg(&net, a, turn_msg) || has_msg(&net, b, turn_msg) ||
+          has_msg(&net, c, turn_msg));
+    /* Before the first tick anchors the deadline the full budget is left, so a
+     * freshly dealt hand never opens with a half empty bar. */
+    snprintf(turn_msg, sizeof(turn_msg), "\"turnLeftMs\":%u",
+             (unsigned)(30u * 1000u + PB_TURN_GRACE_MS));
+    CHECK(has_msg(&net, a, turn_msg) || has_msg(&net, b, turn_msg) ||
+          has_msg(&net, c, turn_msg));
+
+    CASE("lobby refuses in Chinese");
+    /* The engines answer in English ("not your turn") because the rule code is
+     * also read by the host tests; the phone must never show that wording. */
+    uint8_t other = (uint8_t)((turn_seat + 1) % 3);
+    uint8_t other_conn = lobby.rooms[room].seat[other].conn;
+    CHECK(other_conn < PB_MAX_CONNS);
+    const char *why = NULL;
+    CHECK(!pb_lobby_action(&lobby, other_conn, "play", 0, NULL, 0, &why));
+    CHECK(why != NULL);
+    CHECK(strcmp(why, "还没轮到你") == 0);
+
     CASE("lobby robot confirmation");
     /* Second room: only bob sits there, so robots are needed and every human
      * must confirm. */
@@ -3514,6 +3706,12 @@ int main(void)
     test_doudizhu();
     fprintf(stderr, "== test_doudizhu_full_game\n");
     test_doudizhu_full_game();
+    fprintf(stderr, "== test_doudizhu_deal_is_shuffled\n");
+    test_doudizhu_deal_is_shuffled();
+    fprintf(stderr, "== test_doudizhu_hint_candidates_are_legal\n");
+    test_doudizhu_hint_candidates_are_legal();
+    fprintf(stderr, "== test_doudizhu_hint_prefers_keeping_pairs\n");
+    test_doudizhu_hint_prefers_keeping_pairs();
     fprintf(stderr, "== test_paodekuai\n");
     test_paodekuai();
     fprintf(stderr, "== test_zhajinhua\n");

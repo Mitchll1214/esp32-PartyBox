@@ -749,10 +749,19 @@ int pb_combo_find_plays(pb_cards_t hand, const pb_combo_t *prev,
                 pb_cards_t rest = hand & ~run;
                 uint8_t rc[PB_RANK_COUNT];
                 pb_rank_counts(rest, rc);
+                /* Wings must come from ranks outside the body. A run of two
+                 * triples taken from four-of-a-kind ranks leaves a spare card
+                 * behind on the same rank, and using it as a wing produced a
+                 * combo that pb_combo_parse() rejects: the player then saw a
+                 * hint that the server refused. */
+                const int body_low = high - len + 1;
                 /* Winged with singles. */
                 pb_cards_t wings = 0;
                 int groups = 0;
                 for (int k = 0; k < PB_RANK_COUNT && groups < len; k++) {
+                    if (k >= body_low && k <= high) {
+                        continue;
+                    }
                     if (rc[k] < 1) {
                         continue;
                     }
@@ -771,6 +780,9 @@ int pb_combo_find_plays(pb_cards_t hand, const pb_combo_t *prev,
                 wings = 0;
                 groups = 0;
                 for (int k = 0; k < PB_RANK_COUNT && groups < len; k++) {
+                    if (k >= body_low && k <= high) {
+                        continue;
+                    }
                     if (rc[k] < 2) {
                         continue;
                     }

@@ -193,7 +193,8 @@
   "room": {
     "id": 0, "state": "waiting", "game": "doudizhu", "gameName": "斗地主",
     "seats": 3, "stake": 50, "host": 0,
-    "humans": 1, "robots": 0, "handsPlayed": 0, "confirmLeftMs": 0
+    "humans": 1, "robots": 0, "handsPlayed": 0, "confirmLeftMs": 0,
+    "turnSeat": null, "turnLeftMs": 0, "turnTotalMs": 0
   },
   "players": [
     { "seat": 0, "name": "小明", "occupied": true, "robot": false,
@@ -209,6 +210,11 @@
 - `you.canStart`：当前状态允许按「开始」（`waiting` / `settled`）。
 - `you.autoplay`：你已连续 3 次超时，当前由机器人托管你的座位。
 - `room.confirmLeftMs` 仅在 `confirm_robots` 状态大于 0。
+- `room.turnSeat`：当前要行动的座位（`playing` 时才有值，否则为 `null`）。
+- `room.turnLeftMs` / `room.turnTotalMs`：该座位的剩余与总回合时长（毫秒）。
+  总额即 `turn_seconds + 4 秒` 的宽限，与超时托管用的是同一个数；座位由机器人
+  托管（机器人、离线、连续超时）时两者都是 `0`，客户端不显示倒计时。
+  服务端只在状态变化时推帧，客户端在这两个值上按本地时钟自行倒数。
 
 ### 4.4 game（私有视图）
 
@@ -223,6 +229,9 @@
     "phase": "playing",
     "landlord": 1,
     "bidHigh": 1,
+    "bids": [1, 2, 0],
+    "bidLeader": 1,
+    "maxBid": 3,
     "bombs": 0,
     "multiplier": 2,
     "cardsLeft": [17, 20, 17],
@@ -244,6 +253,7 @@
 | `phase` | `bidding` / `playing` / `over` | `playing` / `over` | `playing` / `over` |
 | `landlord` | 座位号或 `null` | — | — |
 | `bidHigh` / `bombs` / `multiplier` | ✅ | — | — |
+| `bids` / `bidLeader` / `maxBid` | 每个座位的叫分（`-1` = 还没叫，`0` = 不叫）、当前最高叫分者、叫分上限（默认 3） | — | — |
 | `level` / `levelRank` / `promoted` / `matchOver` | — | — | 级数 0..12、级牌 rank、本局升级数、是否过 A |
 | `finishOrder` | — | — | 已出完的座位，按名次排列 |
 | `cardsLeft` | 每座位剩余张数 | 同左 | 同左 |

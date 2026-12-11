@@ -749,32 +749,93 @@ uint8_t pb_game_cards_left(const pb_game_t *g, uint8_t seat)
     return 0;
 }
 
+/* A 20 card hand can produce more than fifty legal leads, so the candidate
+ * buffer has to hold every one of them before the best is known. */
+#define PB_HINT_CANDIDATES 64
+
+/* Cards that would be left unable to form anything: a rank the play takes one
+ * card from while the hand keeps a single copy behind. Cutting a pair into a
+ * lone low card is exactly what used to strand a 3 at the end of the hand. */
+static int hint_orphans(pb_cards_t hand, pb_cards_t cards)
+{
+    uint8_t counts[PB_RANK_COUNT];
+    pb_rank_counts(hand & ~cards, counts);
+    int orphans = 0;
+    for (int r = 0; r < PB_RANK_COUNT; r++) {
+        if (counts[r] == 1) {
+            orphans++;
+        }
+    }
+    return orphans;
+}
+
+/* Higher is a better suggestion. Emptying the hand comes first, then keeping
+ * the rest of the hand whole, then shedding many cards, then saving the big
+ * ones. Bombs sink because a hint should not talk the player into spending
+ * them on a trick worth nothing. */
+static int hint_score(const pb_combo_t *c, pb_cards_t hand, int hand_cards)
+{
+    int score = 0;
+    if (c->count == hand_cards) {
+        score += 1000;
+    }
+    score += (int)c->count * 10;
+    score -= (int)c->main_rank;
+    score -= hint_orphans(hand, c->cards) * 8;
+    if (c->type == PB_COMBO_BOMB) {
+        score -= 120;
+    } else if (c->type == PB_COMBO_ROCKET) {
+        score -= 200;
+    }
+    return score;
+}
+
+/* Order `plays` best first and convert the leading `max` of them. */
+static int hint_output(pb_combo_t *plays, int n, pb_cards_t hand, pb_hint_t *out, int max)
+{
+    int hand_cards = pb_cards_count(hand);
+    uint8_t order[PB_HINT_CANDIDATES];
+    int16_t score[PB_HINT_CANDIDATES];
+    if (n > PB_HINT_CANDIDATES) {
+        n = PB_HINT_CANDIDATES;
+    }
+    for (int i = 0; i < n; i++) {
+        order[i] = (uint8_t)i;
+        score[i] = (int16_t)hint_score(&plays[i], hand, hand_cards);
+    }
+    /* Stable insertion sort: equal scores stay in the enumerator's order. */
+    for (int i = 1; i < n; i++) {
+        uint8_t key = order[i];
+        int j = i - 1;
+        while (j >= 0 && score[order[j]] < score[key]) {
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = key;
+    }
+    int out_n = n < max ? n : max;
+    for (int i = 0; i < out_n; i++) {
+        const pb_combo_t *c = &plays[order[i]];
+        out[i].type = pb_combo_type_name(c->type);
+        out[i].count = (uint8_t)pb_cards_to_array(c->cards, out[i].ids, PB_HINT_TILES);
+    }
+    return out_n;
+}
+
 int pb_game_hint(const pb_game_t *g, uint8_t seat, pb_hint_t *out, int max)
 {
     if (!g || !out || max <= 0 || !g->started || g->over) {
         return 0;
     }
     if (g->kind == PB_GAME_DOUDIZHU) {
-        pb_combo_t plays[24];
-        int cap = max < (int)(sizeof(plays) / sizeof(plays[0])) ? max
-                                                               : (int)(sizeof(plays) / sizeof(plays[0]));
-        int n = pb_ddz_legal_plays(&g->u.ddz, seat, plays, cap);
-        for (int i = 0; i < n; i++) {
-            out[i].type = pb_combo_type_name(plays[i].type);
-            out[i].count = (uint8_t)pb_cards_to_array(plays[i].cards, out[i].ids, PB_HINT_TILES);
-        }
-        return n;
+        pb_combo_t plays[PB_HINT_CANDIDATES];
+        int n = pb_ddz_legal_plays(&g->u.ddz, seat, plays, PB_HINT_CANDIDATES);
+        return hint_output(plays, n, g->u.ddz.hands[seat], out, max);
     }
     if (g->kind == PB_GAME_PAODEKUAI) {
-        pb_combo_t plays[24];
-        int cap = max < (int)(sizeof(plays) / sizeof(plays[0])) ? max
-                                                               : (int)(sizeof(plays) / sizeof(plays[0]));
-        int n = pb_pdk_legal_plays(&g->u.pdk, seat, plays, cap);
-        for (int i = 0; i < n; i++) {
-            out[i].type = pb_combo_type_name(plays[i].type);
-            out[i].count = (uint8_t)pb_cards_to_array(plays[i].cards, out[i].ids, PB_HINT_TILES);
-        }
-        return n;
+        pb_combo_t plays[PB_HINT_CANDIDATES];
+        int n = pb_pdk_legal_plays(&g->u.pdk, seat, plays, PB_HINT_CANDIDATES);
+        return hint_output(plays, n, g->u.pdk.hands[seat], out, max);
     }
     if (g->kind == PB_GAME_GUANDAN) {
         pb_gd_combo_t plays[16];
@@ -847,6 +908,27 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
         }
         pb_json_key(out, "bidHigh");
         pb_json_int(out, d->bid_high);
+        /* The 叫地主 round: what each seat bid, or -1 for "has not acted yet".
+         * A seat that passed bids 0, so the bitset is what separates "not yet"
+         * from "不叫"; otherwise the client would show 0 for both. */
+        pb_json_key(out, "bids");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (s < PB_DDZ_PLAYERS && (d->bid_acted & (1u << s))) {
+                pb_json_int(out, d->bids[s]);
+            } else {
+                pb_json_int(out, -1);
+            }
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "bidLeader");
+        if (d->bid_leader == 0xFF) {
+            pb_json_null(out);
+        } else {
+            pb_json_int(out, d->bid_leader);
+        }
+        pb_json_key(out, "maxBid");
+        pb_json_int(out, d->cfg.max_bid);
         pb_json_key(out, "bombs");
         pb_json_int(out, d->bombs);
         pb_json_key(out, "multiplier");

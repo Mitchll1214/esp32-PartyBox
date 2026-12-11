@@ -27,7 +27,11 @@
     retry: 0,
     manualClose: false,
     pingTimer: null,
-    landscapeOk: false // the player dismissed the "turn the phone" hint
+    landscapeOk: false, // the player dismissed the "turn the phone" hint
+    autoplayTold: false, // already warned that the server took over this seat
+    turnSeat: -1,      // seat the server is waiting on, -1 when nobody
+    turnDeadline: 0,   // local Date.now() at which that turn is dropped
+    turnTotalMs: 0,    // the whole turn budget, for the bar's full width
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -134,7 +138,13 @@
     ['login', 'lobby', 'room', 'table', 'result', 'history'].forEach(function (s) {
       $('screen-' + s).hidden = (s !== name);
     });
-    if (name !== 'table') { clearSel(); }
+    if (name !== 'table') {
+      clearSel();
+      /* The countdown belongs to the felt; leaving the table must take it
+       * away, or it reappears on the next hand with a stale number. */
+      var tb = $('turnBanner');
+      if (tb) { tb.hidden = true; }
+    }
     document.body.classList.toggle('on-table', name === 'table');
     updateRotateHint();
   }
@@ -462,6 +472,15 @@
     var me = (msg.players || [])[you.seat] || {};
     $('roomHint').textContent = '';
 
+    /* 连续超时后服务端接管这一座位。不提示的话，玩家只会看到自己的操作
+     * 按钮变灰，像是卡住了；只说一次，恢复操作后再告一次。 */
+    if (you.autoplay && !S.autoplayTold) {
+      S.autoplayTold = true;
+      toast('你已连续超时，本局由机器人托管');
+    } else if (!you.autoplay) {
+      S.autoplayTold = false;
+    }
+
     $('robotVote').hidden = (r.state !== 'confirm_robots');
     $('btnStart').hidden = !(you.host && (r.state === 'waiting' || r.state === 'settled'));
     $('btnStart').textContent = (r.state === 'settled') ? '再来一局' : '开始游戏';
@@ -487,6 +506,7 @@
     } else if (S.screen === 'lobby') {
       setScreen('room');
     }
+    anchorTurn(msg);
   }
 
   // ---------------------------------------------------------------- table ----
@@ -518,6 +538,55 @@
     renderCenter(v, players, me);
     renderHand(v, me, players);
     renderActions(v, me, players);
+    renderTurnBanner();
+  }
+
+  // ------------------------------------------------------- turn countdown ----
+  /* The server only pushes a frame when the state changes, so the countdown has
+   * to run on the local clock: a frame says "this seat has N ms left" and the
+   * bar then drains by itself until the next frame re-anchors it. */
+  function anchorTurn(msg) {
+    var r = msg && msg.room;
+    var playing = r && r.state === 'playing';
+    var seat = playing ? r.turnSeat : null;
+    if (seat === null || seat === undefined || seat < 0 || !(r.turnLeftMs > 0)) {
+      S.turnSeat = -1;
+      S.turnDeadline = 0;
+      S.turnTotalMs = 0;
+      renderTurnBanner();
+      return;
+    }
+    var prev = S.turnSeat;
+    S.turnSeat = seat;
+    S.turnTotalMs = r.turnTotalMs > 0 ? r.turnTotalMs : r.turnLeftMs;
+    S.turnDeadline = Date.now() + r.turnLeftMs;
+    var me = (msg.you && msg.you.seat !== undefined) ? msg.you.seat : -1;
+    /* Announce the hand-over once: a phone lying on the table gives no clue
+     * that it is waiting for its owner. */
+    if (me >= 0 && seat === me && prev !== me) {
+      toast('轮到你了');
+      if (navigator.vibrate) { navigator.vibrate(60); }
+    }
+    renderTurnBanner();
+  }
+
+  function renderTurnBanner() {
+    var box = $('turnBanner');
+    if (!box) { return; }
+    if (S.turnSeat < 0 || S.screen !== 'table') { box.hidden = true; return; }
+    var me = (S.room && S.room.you) ? S.room.you.seat : -1;
+    var mine = S.turnSeat === me;
+    var total = S.turnTotalMs > 0 ? S.turnTotalMs : 1;
+    var left = Math.max(0, S.turnDeadline - Date.now());
+    var secs = Math.ceil(left / 1000);
+    box.hidden = false;
+    box.classList.toggle('mine', mine);
+    box.classList.toggle('hurry', left <= 5000);
+    $('turnText').textContent = mine
+      ? (left > 0 ? '轮到你了 · ' + secs + 's' : '轮到你了 · 即将托管')
+      : nameOf((S.room && S.room.players) || [], S.turnSeat) +
+        (left > 0 ? ' 思考中 · ' + secs + 's' : ' 即将托管');
+    $('turnBar').style.width = (Math.min(100, left / total * 100)) + '%';
   }
 
   /* Keep every hand on one row. Guandan deals 27 cards and a 390px phone gives
@@ -832,6 +901,17 @@
       if (v.landlord !== null && v.landlord !== undefined) {
         info.push('地主：' + nameOf(players, v.landlord));
       }
+      if (v.phase === 'bidding' && v.bids) {
+        /* Show what every seat has done so far: 3 分 / 不叫 / 还没轮到. */
+        var said = [];
+        for (var bs = 0; bs < v.bids.length; bs++) {
+          var bv = v.bids[bs];
+          if (bv === null || bv === undefined || bv < 0) { continue; }
+          said.push(nameOf(players, bs) + ' ' + (bv === 0 ? '不叫' : bv + ' 分'));
+        }
+        if (said.length) { info.push(said.join('，')); }
+        if (v.bidHigh) { info.push('最高 ' + v.bidHigh + ' 分'); }
+      }
       info.push('倍数 x' + v.multiplier);
     } else if (v.game === 'paodekuai') {
       info.push(v.phase === 'over' ? '结束' : '出牌');
@@ -1042,6 +1122,12 @@
     if (v.game === 'mahjong') { renderMahjongActions(v, me, players); return; }
     if (v.game === 'zhajinhua') { renderZjhActions(v, me, players); return; }
     if (v.game === 'niuniu') { renderNnActions(v, me, players); return; }
+    /* 叫地主: you cannot play, pass or ask for a hint before the landlord is
+     * decided, so the action bar shows the bid buttons alone. */
+    if (v.game === 'doudizhu' && v.phase === 'bidding') {
+      renderBidActions(v, me, players);
+      return;
+    }
 
     var canAct = !!v.yourTurn;
     var following = v.lastPlayer !== null && v.lastPlayer !== undefined;
@@ -1056,6 +1142,39 @@
       if (!ids.length) { toast('请选择要出的牌'); return; }
       sendAction('play', { cards: ids });
     });
+  }
+
+  /* 抢地主: bid any value above the current high, or pass (不叫). The engine
+   * caps bids at maxBid and rejects anything not above bidHigh, so those two
+   * cases are disabled here rather than turned into a server error. */
+  function renderBidActions(v, me, players) {
+    var myBid = (v.bids || [])[me];
+    if (myBid !== null && myBid !== undefined && myBid >= 0) {
+      var note = document.createElement('div');
+      note.className = 'bid-note';
+      note.textContent = myBid === 0 ? '你已不叫，等其他人' : '你叫了 ' + myBid + ' 分，等其他人';
+      $('actions').appendChild(note);
+      return;
+    }
+    var canAct = !!v.yourTurn;
+    var high = v.bidHigh || 0;
+    var maxBid = v.maxBid || 3;
+    if (!canAct) {
+      var wait = document.createElement('div');
+      wait.className = 'bid-note';
+      var who = v.currentSeat;
+      wait.textContent = '等待 ' + (who === null || who === undefined
+        ? '其他人' : nameOf(S.room && S.room.players || [], who)) + ' 叫分';
+      $('actions').appendChild(wait);
+      return;
+    }
+    addAction('不叫', 'ghost', false, function () { sendAction('bid', { value: 0 }); });
+    for (var value = 1; value <= maxBid; value++) {
+      (function (v2) {
+        addAction(v2 + ' 分', v2 === maxBid ? 'primary' : 'ghost', v2 <= high,
+          function () { sendAction('bid', { value: v2 }); });
+      })(value);
+    }
   }
 
   function renderZjhActions(v, me, players) {
@@ -1198,9 +1317,24 @@
   }
 
   // ----------------------------------------------------------------- hint ----
+  /* The server returns every legal play, best first. Clicking 提示 again walks
+   * down that list instead of showing the same suggestion forever, so the
+   * player can compare a pair with the single next to it. */
+  var hintState = { key: '', list: [], at: 0 };
+
   function onHint(plays) {
-    if (!plays.length) { toast('没有能大过当前的牌'); return; }
-    var pick = plays[0];
+    if (!plays.length) {
+      hintState = { key: '', list: [], at: 0 };
+      toast('没有能大过当前的牌');
+      return;
+    }
+    var key = JSON.stringify(plays);
+    if (key === hintState.key) {
+      hintState.at = (hintState.at + 1) % plays.length;
+    } else {
+      hintState = { key: key, list: plays, at: 0 };
+    }
+    var pick = plays[hintState.at];
     /* Map the suggested ids back to rendered hand indices; duplicates matter
      * for the two-deck games, so each id may only consume one slot. */
     var want = (pick.cards || []).slice();
@@ -1216,7 +1350,11 @@
       }
     }
     renderTable();
-    toast('提示：' + comboName(pick.type));
+    var label = '提示' + (plays.length > 1
+      ? ' ' + (hintState.at + 1) + '/' + plays.length : '') +
+      '：' + comboName(pick.type);
+    if (want.length > 1) { label += '（' + want.length + ' 张）'; }
+    toast(plays.length > 1 ? label + ' · 再点提示看下一个' : label);
   }
 
   // --------------------------------------------------------------- result ----
@@ -1391,6 +1529,16 @@
     fillStakes();
     bind();
     $('nameInput').value = S.name;
+    /* The countdown runs off the local clock: one frame per turn is not enough
+     * to move a bar, so repaint it four times a second while it is visible.
+     * Nothing is drawn when the banner is hidden or the tab is in the
+     * background, so this costs nothing away from the table. */
+    setInterval(function () {
+      if (S.turnSeat >= 0 && S.screen === 'table' &&
+          document.visibilityState === 'visible') {
+        renderTurnBanner();
+      }
+    }, 250);
     /* The whole client is landscape-first, so ask for the rotation as soon as
      * the page opens -- before the player has picked a name or a room. */
     updateRotateHint();

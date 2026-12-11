@@ -31,6 +31,7 @@ static void ddz_clear_round(pb_ddz_t *g)
     g->bid_high = 0;
     g->bid_leader = 0xFF;
     g->bid_count = 0;
+    g->bid_acted = 0;
     g->bombs = 0;
     g->farmer_played = false;
     g->turns = 0;
@@ -47,17 +48,18 @@ static void ddz_deal(pb_ddz_t *g, uint64_t seed)
     pb_rng_t rng;
     pb_rng_seed(&rng, seed);
     uint8_t order[PB_CARD_COUNT];
-    pb_cards_t deck = pb_shuffle_cards(&rng, PB_CARDS_ALL, order, PB_CARD_COUNT);
+    pb_shuffle_cards(&rng, PB_CARDS_ALL, order, PB_CARD_COUNT);
 
-    /* Deal round-robin like a real game so any seat can be recorded. */
-    uint8_t cards[PB_CARD_COUNT];
-    int n = pb_cards_to_array(deck, cards, PB_CARD_COUNT);
+    /* Deal round-robin like a real game so any seat can be recorded. The dealt
+     * order must come from `order` (the shuffled array): re-deriving it from the
+     * returned bitmap would sort the cards again and deal every seat a fixed
+     * arithmetic progression instead of a random hand. */
     for (int i = 0; i < PB_DDZ_PLAYERS * PB_DDZ_HAND; i++) {
-        g->hands[i % PB_DDZ_PLAYERS] |= pb_card_bit(cards[i]);
+        g->hands[i % PB_DDZ_PLAYERS] |= pb_card_bit(order[i]);
     }
     pb_cards_t bottom = 0;
-    for (int i = PB_DDZ_PLAYERS * PB_DDZ_HAND; i < n; i++) {
-        bottom |= pb_card_bit(cards[i]);
+    for (int i = PB_DDZ_PLAYERS * PB_DDZ_HAND; i < PB_CARD_COUNT; i++) {
+        bottom |= pb_card_bit(order[i]);
     }
     g->bottom = bottom;
 
@@ -124,8 +126,7 @@ void pb_ddz_redeal(pb_ddz_t *g, uint64_t seed)
 }
 
 bool pb_ddz_is_turn(const pb_ddz_t *g, uint8_t player)
-{
-    if (player >= PB_DDZ_PLAYERS || g->finished) {
+{    if (player >= PB_DDZ_PLAYERS || g->finished) {
         return false;
     }
     if (g->phase != PB_DDZ_PHASE_BIDDING && g->phase != PB_DDZ_PHASE_PLAYING) {
@@ -240,6 +241,7 @@ bool pb_ddz_action(pb_ddz_t *g, uint8_t player, const pb_ddz_action_t *action,
             return false;
         }
         g->bids[player] = action->value;
+        g->bid_acted |= (uint8_t)(1u << player);
         g->bid_count++;
         if (action->value > g->bid_high) {
             g->bid_high = action->value;

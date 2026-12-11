@@ -28,6 +28,10 @@ extern "C" {
 #define PB_DDZ_HAND 17
 #define PB_DDZ_HAND_LANDLORD 20
 #define PB_DDZ_MAX_TURNS 512
+/* How many redeals a bidding round may go through before a landlord is forced.
+ * Every seat can pass (不叫), and pb_ddz_redeal() resets the turn counter, so
+ * without this cap a table where nobody ever bids would redeal for ever. */
+#define PB_DDZ_MAX_REDEALS 3
 
 typedef enum {
     PB_DDZ_PHASE_DEALING = 0,
@@ -79,6 +83,11 @@ typedef struct {
     uint8_t bid_high;          /* highest bid so far */
     uint8_t bid_leader;        /* player with the highest bid */
     uint8_t bid_count;         /* how many players have acted */
+    uint8_t bid_acted;         /* bitmask of seats that have acted; a seat can
+                                * bid 0 (不叫), so bids[] alone cannot tell
+                                * "has not acted" from "passed" */
+    uint8_t bid_redeals;       /* redeals this bidding round has gone through,
+                                * carried across pb_ddz_redeal() */
 
     /* Bookkeeping */
     uint8_t bombs;             /* bombs + rockets played */

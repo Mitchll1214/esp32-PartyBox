@@ -333,6 +333,73 @@ input:focus, select:focus { border-color: var(--accent); }
   align-items: flex-end;
 }
 
+/* ---------- turn countdown ---------- */
+
+/* The server drops a turn after turn_seconds (+grace), so the bar has to be
+ * readable at a glance from arm's length on a phone lying flat. It is amber
+ * while waiting and turns red on the last five seconds. */
+.turn-banner {
+  /* Same reason as .table-info / .plays: the hot-stamped felt mark is an
+   * absolutely positioned layer, so a static child would be painted underneath
+   * it. */
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(10, 32, 22, .55);
+  border: 1px solid rgba(255, 236, 196, .16);
+  color: #ffe6b4;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .55);
+  transition: color .2s, border-color .2s;
+}
+/* Mine is a call to action, so it gets the accent and a glow instead of the
+ * neutral waiting tone. */
+.turn-banner.mine {
+  color: #1a1206;
+  background: var(--accent);
+  border-color: #ffd88a;
+  box-shadow: 0 0 0 3px rgba(245, 165, 36, .22), 0 4px 14px rgba(0, 0, 0, .35);
+  font-weight: 600;
+}
+.turn-banner.hurry {
+  color: #ffd5d5;
+  background: rgba(120, 20, 24, .72);
+  border-color: rgba(255, 150, 150, .42);
+}
+.turn-banner.mine.hurry {
+  color: #fff;
+  background: var(--danger);
+  border-color: #ffb4b6;
+  box-shadow: 0 0 0 3px rgba(229, 72, 77, .26), 0 4px 14px rgba(0, 0, 0, .35);
+}
+.tb-bar {
+  display: block;
+  width: 54px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, .32);
+  overflow: hidden;
+}
+.tb-bar > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  /* No width transition: the value is recomputed every 200 ms from the local
+   * clock, and a transition on top of that would lag the real deadline. */
+}
+@media (max-width: 380px), (orientation: landscape) and (max-height: 480px) {
+  .turn-banner { font-size: 12px; padding: 2px 10px; }
+  .tb-bar { width: 40px; }
+}
+
 /* ---------- opponents ---------- */
 
 /* A seat is a nameplate clipped to the rail, not a floating card: a slim
@@ -839,6 +906,14 @@ select.mini {
   white-space: nowrap;
   padding: 9px 12px;
   font-size: 14px;
+}
+/* 叫地主 阶段的状态行：不能出牌，只说明在等谁 / 已经叫了多少。 */
+.bid-note {
+  flex: 1 1 100%;
+  text-align: center;
+  color: var(--accent);
+  font-size: 13px;
+  padding: 4px 0;
 }
 
 /* ---------- rotate hint ---------- */

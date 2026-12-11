@@ -13,6 +13,7 @@
 static void room_recount(pb_room_t *r);
 static void room_settle(pb_lobby_t *l, pb_room_t *r);
 static void send_result(pb_lobby_t *l, uint8_t conn, pb_room_t *r);
+static bool seat_autoplays(const pb_room_t *r, uint8_t seat);
 
 static const char *room_state_name(pb_room_state_t s)
 {
@@ -82,6 +83,80 @@ static void msg_toast(pb_lobby_t *l, uint8_t conn, const char *message)
     pb_json_str(&j, message ? message : "");
     pb_json_obj_close(&j);
     msg_send(l, conn, &j);
+}
+
+/* --------------------------------------------------------------------------
+ * Error text
+ * -------------------------------------------------------------------------- */
+
+/* The game engines answer with short English reasons because they are also
+ * read by the host tests and by anyone reading the rules code. The phone shows
+ * the text verbatim, so the lobby -- the last layer before the wire -- is where
+ * it becomes Chinese. Unknown strings are passed through: a new engine reason
+ * must still reach the player, even if it is ugly. */
+static const char *reason_zh(const char *reason)
+{
+    static const struct {
+        const char *en;
+        const char *zh;
+    } table[] = {
+        {"bad request", "请求不合法"},
+        {"bad seat", "座位无效"},
+        {"bad tile", "牌无效"},
+        {"bad suit", "花色无效"},
+        {"bad compare target", "比牌对象无效"},
+        {"game not implemented", "该游戏尚未实现"},
+        {"no round in progress", "当前没有进行中的牌局"},
+        {"round over", "本手已结束"},
+        {"turn limit", "本手操作次数超限，请重开一局"},
+        {"not your turn", "还没轮到你"},
+        {"not your turn to discard", "还没轮到你出牌"},
+        {"not in the hand", "你不在这一手里"},
+        {"not being asked", "现在不是在问你"},
+        {"not picking a suit", "当前不是定缺阶段"},
+        {"still picking a suit", "请先定缺"},
+        {"already picked a suit", "已经定过缺了"},
+        {"missing suit cannot be claimed", "不能声明缺门"},
+        {"must discard the missing suit first", "必须先打出缺门"},
+        {"unknown action", "不支持的操作"},
+        {"unsupported action", "不支持的操作"},
+        {"no legal play", "没有可以出的牌"},
+        {"cards not in hand", "这些牌不在你手里"},
+        {"tiles not in hand", "这些牌不在你手里"},
+        {"not enough tiles", "牌不够"},
+        {"illegal combo", "牌型不合法"},
+        {"does not beat the table", "压不过桌上的牌"},
+        {"must play when leading", "轮到你领出，必须出牌"},
+        {"nothing to pass", "现在没有可过的牌"},
+        {"nothing to peng", "没有可以碰的牌"},
+        {"no room for another meld", "副露已满，无法再碰杠"},
+        {"no tile to discard", "没有可打的牌"},
+        {"discard exactly one tile in hand", "请选择一张手里的牌打出"},
+        {"cannot hu now", "现在不能胡"},
+        {"hand cannot hu", "这副牌不能胡"},
+        {"cannot gang that tile", "这张牌不能杠"},
+        {"cards are revealed together", "牛牛是统一亮牌，没有单独开牌"},
+        {"the dealer does not bet", "庄家不下注"},
+        {"already bet", "已经下过注了"},
+        {"bet out of range", "下注额超出范围"},
+        {"raise too small", "加注太小"},
+        {"raise above the limit", "加注超过上限"},
+        {"nobody to compare with", "没有可以比牌的对手"},
+        {"already looked", "已经看过牌了"},
+        {"paodekuai has no bidding", "跑得快没有叫分环节"},
+        {"bid expected", "这一步应该叫分"},
+        {"bid out of range", "叫分超出范围"},
+        {"bid too low", "叫分必须高于当前最高分"},
+    };
+    if (!reason) {
+        return "操作被拒绝";
+    }
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (strcmp(table[i].en, reason) == 0) {
+            return table[i].zh;
+        }
+    }
+    return reason;
 }
 
 /* --------------------------------------------------------------------------
@@ -408,8 +483,9 @@ static bool room_begin_hand(pb_lobby_t *l, pb_room_t *r, const char **err)
     rules.game = r->game;
     rules.seats = r->seats;
     rules.stake = r->stake;
-    rules.ddz_auto_bid = true; /* keep the lobby flow snappy; bidding is still
-                                * available through the engine for future use */
+    rules.ddz_auto_bid = false; /* Dou Dizhu opens with the 叫地主 round; every
+                                 * seat bids 0..3 and the top bid takes the
+                                 * landlord and the three bottom cards. */
     rules.pdk_remove_twos = true;
     rules.pdk_remove_jokers = true;
     rules.pdk_spade3_leads = true;
@@ -446,6 +522,15 @@ static bool room_begin_hand(pb_lobby_t *l, pb_room_t *r, const char **err)
  * JSON views
  * -------------------------------------------------------------------------- */
 
+/* How long one turn may take before the robot plays it. The countdown shown to
+ * the players and the timeout the tick loop enforces have to come from the same
+ * number, or the bar would drain and nothing would happen. */
+static uint32_t room_turn_total_ms(const pb_lobby_t *l)
+{
+    uint32_t secs = l->cfg.turn_seconds > 0 ? l->cfg.turn_seconds : 30u;
+    return secs * 1000u + (uint32_t)PB_TURN_GRACE_MS;
+}
+
 static void emit_room_public(pb_lobby_t *l, pb_json_t *j, const pb_room_t *r)
 {
     pb_json_obj_open(j);
@@ -479,6 +564,34 @@ static void emit_room_public(pb_lobby_t *l, pb_json_t *j, const pb_room_t *r)
         pb_json_int(j, (long long)(r->confirm_deadline_ms - l->now_ms));
     } else {
         pb_json_int(j, 0);
+    }
+    /* Turn countdown for the seat that has to act. A robot seat has no human
+     * clock: the 900 ms robot delay is not something to put a bar on. */
+    uint8_t cur = r->state == PB_ROOM_PLAYING ? pb_game_current_seat(&r->game_state) : 0xFF;
+    pb_json_key(j, "turnSeat");
+    if (cur == 0xFF || cur >= r->seats) {
+        pb_json_null(j);
+    } else {
+        pb_json_int(j, cur);
+    }
+    pb_json_key(j, "turnLeftMs");
+    if (cur == 0xFF || cur >= r->seats || seat_autoplays(r, cur)) {
+        pb_json_int(j, 0);
+    } else {
+        long long total = (long long)room_turn_total_ms(l);
+        /* The deadline is anchored on the first tick after the turn moved, so
+         * between two frames it is exact; clamping keeps a stalled tick from
+         * reporting a negative bar. */
+        long long left = r->turn_deadline_ms > l->now_ms
+                             ? (long long)(r->turn_deadline_ms - l->now_ms)
+                             : total;
+        pb_json_int(j, left);
+    }
+    pb_json_key(j, "turnTotalMs");
+    if (cur == 0xFF || cur >= r->seats || seat_autoplays(r, cur)) {
+        pb_json_int(j, 0);
+    } else {
+        pb_json_int(j, (long long)room_turn_total_ms(l));
     }
     pb_json_obj_close(j);
 }
@@ -1218,7 +1331,13 @@ bool pb_lobby_action(pb_lobby_t *l, uint8_t conn, const char *type, pb_cards_t c
         return false;
     }
     uint8_t seat = l->conns[conn].seat;
-    if (!pb_game_action(&r->game_state, seat, type, cards, tiles, value, err)) {
+    /* The engine writes an English reason into `err`; hand the player the
+     * Chinese one instead of leaking the rule code's wording to the phone. */
+    const char *why = NULL;
+    if (!pb_game_action(&r->game_state, seat, type, cards, tiles, value, &why)) {
+        if (err) {
+            *err = reason_zh(why);
+        }
         return false;
     }
     r->seat[seat].strikes = 0;
@@ -1445,9 +1564,7 @@ void pb_lobby_tick(pb_lobby_t *l, uint64_t now_ms)
                 }
                 continue;
             }
-            uint64_t limit =
-                (uint64_t)(l->cfg.turn_seconds > 0 ? l->cfg.turn_seconds : 30) * 1000u +
-                PB_TURN_GRACE_MS;
+            uint64_t limit = room_turn_total_ms(l);
             if (r->turn_deadline_ms == 0) {
                 r->turn_deadline_ms = now_ms + limit;
             } else if (now_ms >= r->turn_deadline_ms) {

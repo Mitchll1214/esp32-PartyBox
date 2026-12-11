@@ -117,6 +117,11 @@
         </div>
         <div class="table-info" id="tableInfo"></div>
         <div class="plays" id="tablePlay"></div>
+        <!-- 回合倒计时：服务端只在状态变化时推帧，所以这里按本地时钟倒数 -->
+        <div class="turn-banner" id="turnBanner" hidden>
+          <span id="turnText"></span>
+          <span class="tb-bar"><i id="turnBar"></i></span>
+        </div>
       </div>
 
       <div class="seat-rail rail-right" id="seatsRight"></div>
