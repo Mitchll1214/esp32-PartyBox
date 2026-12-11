@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -579,6 +580,12 @@ void pb_ws_close_callback(httpd_handle_t hd, int sockfd)
      * is still associated with our AP stays listed, with its idle clock
      * running. */
     pb_clients_on_close(sockfd);
+    /* httpd only calls close() itself when close_fn is NULL: httpd_sess_delete()
+     * hands the socket to this callback instead. Without this the fd is leaked
+     * on every disconnect, and with CONFIG_LWIP_MAX_SOCKETS=16 (13 of them
+     * httpd sessions) the board stops accepting connections after a dozen
+     * page loads. The fd may already be gone, so EBADF is expected. */
+    close(sockfd);
     ESP_LOGI(TAG, "client disconnected (fd %d)", sockfd);
     (void)hd;
 }
