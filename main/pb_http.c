@@ -701,12 +701,13 @@ esp_err_t pb_http_start(pb_lobby_t *lobby, pb_config_t *cfg)
         return err;
     }
 
-    /* The WebSocket endpoint has to be registered before the catch-all "/*"
-     * below. httpd_register_uri_handler() rejects a handler when any already
-     * registered template matches the new URI, and "/*" (wildcard matching is
-     * on) matches every path - including "/ws". Registering it afterwards
-     * returns ESP_ERR_HTTPD_HANDLER_EXISTS and silently leaves the board with
-     * no WebSocket at all. */
+    /* The WebSocket endpoint has to be registered before the catch-all route
+     * at the end of the table below. httpd_register_uri_handler() rejects a
+     * handler when any already registered template matches the new URI, and
+     * that catch-all template (wildcard matching is on) matches every path -
+     * including "/ws". Registering it afterwards returns
+     * ESP_ERR_HTTPD_HANDLER_EXISTS and silently leaves the board with no
+     * WebSocket at all. */
     err = pb_ws_register(s_server, lobby);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "websocket register failed: %s", esp_err_to_name(err));
