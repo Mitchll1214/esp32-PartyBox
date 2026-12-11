@@ -855,6 +855,8 @@
           v.dingque[seat] !== undefined) {
         tags.push('缺' + suitName(v.dingque[seat]));
       }
+      /* 欢乐斗地主 明牌: everybody can see who turned their hand face up. */
+      if (v.game === 'doudizhu' && v.shown && v.shown[seat]) { tags.push('明牌'); }
       if (tags.length) {
         var row = document.createElement('div');
         row.className = 'roles';
@@ -868,9 +870,22 @@
       }
 
       /* The face-down stack is the visual cue for "this many cards left"; the
-       * number next to it stays exact for tables above 3 cards. */
+       * number next to it stays exact for tables above 3 cards. 欢乐斗地主
+       * 明牌 replaces it with the real faces: a revealed hand is public. */
       if (!seatOut(v, seat) && v.game !== 'mahjong') {
-        d.appendChild(seatCardBacks(v, seat));
+        var shownHand = v.game === 'doudizhu' && v.shownHands && v.shownHands[seat];
+        if (shownHand) {
+          var hrow = document.createElement('div');
+          hrow.className = 'backs shown-hand';
+          shownHand.forEach(function (id, ci) {
+            var card = cardEl(id, true);
+            card.style.setProperty('--i', String(ci));
+            hrow.appendChild(card);
+          });
+          d.appendChild(hrow);
+        } else {
+          d.appendChild(seatCardBacks(v, seat));
+        }
       }
 
       /* Mahjong melds are public information: show the peng / gang groups so
@@ -929,6 +944,19 @@
       if (v.pending) {
         info.push(nameOf(players, v.pending.seat) + ' 可' + pendingLabel(v.pending.type));
       }
+      /* 欢乐麻将 查花猪 / 查大叫: only the ended round has verdicts to show. */
+      if (v.phase === 'over' && v.joyRules) {
+        var pigs = [];
+        var notReady = [];
+        for (var ms = 0; ms < v.seats; ms++) {
+          if (v.flowerPig && v.flowerPig[ms]) { pigs.push(nameOf(players, ms)); }
+          else if (!(v.hu && v.hu[ms]) && !(v.ready && v.ready[ms])) {
+            notReady.push(nameOf(players, ms));
+          }
+        }
+        if (pigs.length) { info.push('花猪：' + pigs.join('、')); }
+        if (notReady.length) { info.push('未听：' + notReady.join('、')); }
+      }
     } else if (v.game === 'niuniu') {
       info.push(v.phase === 'over' ? '结束' : '下注');
       if (v.banker !== null && v.banker !== undefined) {
@@ -947,7 +975,7 @@
   }
 
   function pendingLabel(t) {
-    return { hu: '胡', peng: '碰', gang: '杠' }[t] || t;
+    return { hu: '胡', peng: '碰', gang: '杠', qianggang: '抢杠胡' }[t] || t;
   }
 
   function renderCenter(v, players, me) {
@@ -970,8 +998,12 @@
       if (v.pending) {
         var note = document.createElement('div');
         note.className = 'table-info';
-        note.textContent = '刚打出 ' + tileName(v.pending.tile) + '（' +
-                           nameOf(players, v.pending.from) + '）';
+        /* A 抢杠胡 window is opened by a 补杠, not by a discard: naming the
+         * kong seat as "the one who just threw it" would be wrong. */
+        note.textContent = v.pending.type === 'qianggang'
+          ? nameOf(players, v.pending.from) + ' 补杠 ' + tileName(v.pending.tile) + '，等待抢杠胡'
+          : '刚打出 ' + tileName(v.pending.tile) + '（' +
+            nameOf(players, v.pending.from) + '）';
         tp.appendChild(note);
       }
       return;
@@ -1169,6 +1201,15 @@
       return;
     }
     addAction('不叫', 'ghost', false, function () { sendAction('bid', { value: 0 }); });
+    /* 欢乐斗地主 明牌: the reveal doubles the whole table and keeps the turn,
+     * so it sits beside 不叫 rather than replacing it. The server only allows
+     * it on your own 叫分 turn and once per seat; `canShow` already encodes
+     * both, so this is purely a paint of the server's answer. */
+    if (v.showDoubles && v.canShow) {
+      addAction('明牌 x' + Math.pow(2, (v.showCount || 0) + 1), 'ghost', false, function () {
+        sendAction('show');
+      });
+    }
     for (var value = 1; value <= maxBid; value++) {
       (function (v2) {
         addAction(v2 + ' 分', v2 === maxBid ? 'primary' : 'ghost', v2 <= high,
@@ -1247,6 +1288,13 @@
       /* The window asks one seat at a time; everybody else just watches. */
       if (p.seat !== me) {
         addAction('等待 ' + nameOf(players, p.seat) + '…', 'ghost', true, function () {});
+        return;
+      }
+      /* 抢杠胡: only 胡 or 过 is legal while the 补杠 hangs in the air; the
+       * engine rejects 碰 / 杠 because the kong itself is what is questioned. */
+      if (p.type === 'qianggang') {
+        addAction('抢杠胡', 'primary', false, function () { sendAction('hu'); });
+        addAction('过', 'ghost', false, function () { sendAction('pass'); });
         return;
       }
       addAction('胡', 'primary', p.type !== 'hu', function () { sendAction('hu'); });
@@ -1391,6 +1439,32 @@
      * everybody else: they get a "not the host" error from the server. */
     var isHost = !!(S.room && S.room.you && S.room.you.host);
     $('btnRematch').hidden = !isHost;
+
+    /* 欢乐麻将 查花猪 / 查大叫: the final game view arrived with the settle
+     * frame and still holds the verdicts. Spell them out under the title, or
+     * the scoreboard reads as an arbitrary set of numbers after a draw. */
+    var note = $('resultNote');
+    note.hidden = true;
+    note.textContent = '';
+    var view = S.view;
+    if (view && view.game === 'mahjong' && view.joyRules && view.phase === 'over') {
+      var pigs = [];
+      var noTing = [];
+      for (var ms = 0; ms < view.seats; ms++) {
+        var nm = players[ms] ? players[ms].name : nameOf(players, ms);
+        if (view.flowerPig && view.flowerPig[ms]) { pigs.push(nm); }
+        else if (!(view.hu && view.hu[ms]) && !(view.ready && view.ready[ms])) {
+          noTing.push(nm);
+        }
+      }
+      var bits = [];
+      if (pigs.length) { bits.push('查花猪：' + pigs.join('、')); }
+      if (noTing.length) { bits.push('查大叫：' + noTing.join('、') + ' 未听'); }
+      if (bits.length) {
+        note.textContent = bits.join(' · ');
+        note.hidden = false;
+      }
+    }
     setScreen('result');
   }
 

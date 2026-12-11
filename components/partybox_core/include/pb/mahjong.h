@@ -31,9 +31,18 @@
  *     2 (对对胡), 4 (七对 / 金钩钓), 8 (龙七对), +3 for 清一色, +1 for 自摸 and
  *     +1 for 杠上花. A discarder pays one fan unit per winner; a self draw is
  *     paid by every other live seat.
- *   - No 查花猪 / 查大叫 / 呼叫转移, no 过水, no 抢杠胡, no 一炮多响 beyond
- *     the sequential pass windows described above (every candidate is asked in
- *     turn, so more than one seat can still hu from the same discard).
+ *   - 欢乐麻将 (the default, `pb_mj_config_t.joy_rules`):
+ *       抢杠胡  a 补杠 opens a hu window before the kong stands; the robbed
+ *               tile is paid by the seat that tried to kong it and the 碰
+ *               stays a 碰.
+ *       查花猪  on a drawn wall a seat still holding its 定缺 suit pays every
+ *               clean seat four fan units.
+ *       查大叫  on a drawn wall a seat that is not 听 pays every 听 seat the
+ *               best fan that seat was waiting on.
+ *     Turning `joy_rules` off restores the plain 四川麻将 settlement.
+ *   - No 呼叫转移, no 过水, no 一炮多响 beyond the sequential pass windows
+ *     described above (every candidate is asked in turn, so more than one seat
+ *     can still hu from the same discard).
  */
 #ifndef PB_MAHJONG_H
 #define PB_MAHJONG_H
@@ -99,11 +108,18 @@ typedef enum {
     PB_MJ_PEND_HU,
     PB_MJ_PEND_PENG,
     PB_MJ_PEND_GANG,
+    /* 欢乐麻将 抢杠胡: another seat declared a 补杠 and the table may claim the
+     * tile. Only "hu" / "pass" are accepted in this window. */
+    PB_MJ_PEND_QIANGGANG,
 } pb_mj_pending_t;
 
 typedef struct {
     uint16_t base_score; /* points per fan unit, default 10 */
     uint16_t turn_seconds;
+    /* 欢乐麻将: adds 抢杠胡 and the end-of-round 查花猪 / 查大叫 settlement on
+     * top of the Sichuan rules. On by default; turning it off gives the plain
+     * 四川麻将 table back. */
+    bool joy_rules;
 } pb_mj_config_t;
 
 typedef struct {
@@ -144,6 +160,19 @@ typedef struct {
     uint8_t hu_count;
     pb_mj_win_t wins[PB_MJ_MAX_PLAYERS];
     uint8_t win_count;
+
+    /* 抢杠胡: a 补杠 that is suspended while the other seats answer. The tile
+     * is still in `qg_seat`'s hand and the meld is still a 碰 until the window
+     * closes without a claim. */
+    bool qiang_gang;
+    uint8_t qg_seat;
+    uint8_t qg_kind;
+    uint8_t qg_meld;
+
+    /* 查花猪 / 查大叫 results, filled when the round ends. */
+    bool flower_pig[PB_MJ_MAX_PLAYERS];
+    bool ready[PB_MJ_MAX_PLAYERS];
+    uint8_t flower_pig_count;
 
     bool finished;
     uint8_t winner; /* first seat that hu'd, 0xFF while live */

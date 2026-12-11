@@ -10,6 +10,9 @@ void pb_ddz_config_default(pb_ddz_config_t *cfg)
     cfg->auto_bid = false;
     cfg->bomb_doubles = true;
     cfg->spring_doubles = true;
+    /* 欢乐斗地主: 明牌加倍 is part of the table rules now, not a separate
+     * game entry, so it is on by default. */
+    cfg->show_doubles = true;
     cfg->turn_seconds = 30;
 }
 
@@ -39,6 +42,10 @@ static void ddz_clear_round(pb_ddz_t *g)
     g->winner = 0xFF;
     g->landlord_won = false;
     g->multiplier = 1;
+    for (int i = 0; i < PB_DDZ_PLAYERS; i++) {
+        g->shown[i] = false;
+    }
+    g->show_count = 0;
 }
 
 /* Deals 17/17/17 + 3 bottom cards using `seed`. Returns the landlord that the
@@ -126,13 +133,36 @@ void pb_ddz_redeal(pb_ddz_t *g, uint64_t seed)
 }
 
 bool pb_ddz_is_turn(const pb_ddz_t *g, uint8_t player)
-{    if (player >= PB_DDZ_PLAYERS || g->finished) {
+{
+    if (!g || player >= PB_DDZ_PLAYERS || g->finished) {
         return false;
     }
     if (g->phase != PB_DDZ_PHASE_BIDDING && g->phase != PB_DDZ_PHASE_PLAYING) {
         return false;
     }
     return g->current == player;
+}
+
+bool pb_ddz_can_show(const pb_ddz_t *g, uint8_t player)
+{
+    if (!g || player >= PB_DDZ_PLAYERS || g->finished) {
+        return false;
+    }
+    if (!g->cfg.show_doubles) {
+        return false;
+    }
+    /* 明牌 belongs to the 叫分 round: once the landlord holds the bottom cards
+     * the hands are being played and a late reveal would just be free
+     * information. */
+    if (g->phase != PB_DDZ_PHASE_BIDDING) {
+        return false;
+    }
+    /* 明牌 happens on your own bidding turn: the reveal is an alternative to
+     * the 叫分 itself, not something any seat can do at any moment. */
+    if (g->current != player) {
+        return false;
+    }
+    return !g->shown[player];
 }
 
 static void ddz_begin_play(pb_ddz_t *g, uint8_t landlord)
@@ -155,6 +185,14 @@ void pb_ddz_settle(pb_ddz_t *g)
     uint16_t mult = 1;
     if (g->cfg.bomb_doubles) {
         for (uint8_t i = 0; i < g->bombs; i++) {
+            mult = (uint16_t)(mult > 30000 ? mult : mult * 2);
+        }
+    }
+    /* 欢乐斗地主 明牌: every reveal doubles the round. Recomputed here from
+     * show_count rather than kept in `multiplier`, because ddz_begin_play()
+     * resets the running multiplier when the landlord takes the bottom cards. */
+    if (g->cfg.show_doubles) {
+        for (uint8_t i = 0; i < g->show_count; i++) {
             mult = (uint16_t)(mult > 30000 ? mult : mult * 2);
         }
     }
@@ -219,6 +257,23 @@ bool pb_ddz_action(pb_ddz_t *g, uint8_t player, const pb_ddz_action_t *action,
             *reason = "turn limit";
         }
         return false;
+    }
+
+    if (g->phase == PB_DDZ_PHASE_BIDDING && action->type == PB_DDZ_ACTION_SHOW) {
+        /* 欢乐斗地主 明牌: reveal on your own bidding turn and keep the turn.
+         * The reveal itself doubles the round, so the seat still has to bid or
+         * pass afterwards. */
+        if (!pb_ddz_can_show(g, player)) {
+            if (reason) {
+                *reason = "cannot show now";
+            }
+            return false;
+        }
+        g->shown[player] = true;
+        if (g->show_count < 0xFF) {
+            g->show_count++;
+        }
+        return true;
     }
 
     if (g->phase == PB_DDZ_PHASE_BIDDING) {

@@ -529,6 +529,94 @@ static void test_doudizhu(void)
     anti.plays[anti.landlord] = 1;
     pb_ddz_settle(&anti);
     CHECK_EQ(anti.multiplier, 1);
+
+    CASE("ddz 明牌 doubles the round");
+    /* 欢乐斗地主 明牌: only the seat on turn may reveal during 叫分, the reveal
+     * keeps the turn, and every reveal doubles the settlement. */
+    pb_ddz_config_t show_cfg;
+    pb_ddz_config_default(&show_cfg);
+    show_cfg.auto_bid = false;
+    pb_ddz_t show;
+    pb_ddz_start(&show, &show_cfg, 2024);
+    CHECK_EQ(show.phase, PB_DDZ_PHASE_BIDDING);
+    CHECK(show.cfg.show_doubles);
+    uint8_t me = show.current;
+    CHECK(pb_ddz_can_show(&show, me));
+    CHECK(!pb_ddz_can_show(&show, (uint8_t)((me + 1) % PB_DDZ_PLAYERS)));
+    pb_ddz_action_t reveal = {.type = PB_DDZ_ACTION_SHOW, .value = 0, .cards = 0};
+    CHECK(pb_ddz_action(&show, me, &reveal, &reason));
+    CHECK(show.shown[me]);
+    CHECK_EQ(show.show_count, 1);
+    CHECK_EQ(show.current, me); /* the reveal does not consume the turn */
+    CHECK(!pb_ddz_can_show(&show, me)); /* once per seat */
+    pb_ddz_action_t after = {.type = PB_DDZ_ACTION_BID, .value = 1, .cards = 0};
+    CHECK(pb_ddz_action(&show, me, &after, &reason));
+
+    show.finished = true;
+    show.landlord_won = true;
+    show.bid_high = 1;
+    show.bombs = 0;
+    show.farmer_played = true;
+    pb_ddz_settle(&show);
+    CHECK_EQ(show.multiplier, 2);
+    show.show_count = 3;
+    pb_ddz_settle(&show);
+    CHECK_EQ(show.multiplier, 8);
+
+    /* The rule is off in a plain table: no button, no doubling. */
+    pb_ddz_config_t plain;
+    pb_ddz_config_default(&plain);
+    plain.show_doubles = false;
+    pb_ddz_t plain_game;
+    pb_ddz_start(&plain_game, &plain, 2024);
+    CHECK(!pb_ddz_can_show(&plain_game, plain_game.current));
+    plain_game.show_count = 2;
+    plain_game.finished = true;
+    plain_game.landlord_won = true;
+    plain_game.bid_high = 1;
+    plain_game.farmer_played = true;
+    pb_ddz_settle(&plain_game);
+    CHECK_EQ(plain_game.multiplier, 1);
+
+    CASE("adapter: a stand-in seat never reveals, a real robot may");
+    /* 欢乐斗地主 明牌 is the player's own call. The lobby plays timed-out or
+     * disconnected seats through pb_game_bot_action_auto(), which must not
+     * turn that player's hand face up; a real robot keeps the reveal. */
+    pb_round_rules_t joy;
+    memset(&joy, 0, sizeof(joy));
+    joy.game = PB_GAME_DOUDIZHU;
+    joy.seats = 3;
+    joy.stake = 10;
+    pb_cards_t rockets = pb_rank_mask(PB_RANK_JOKER_BIG) |
+                         pb_rank_mask(PB_RANK_JOKER_SMALL) | pb_rank_mask(PB_RANK_2);
+
+    pb_game_t stand_in;
+    CHECK(pb_game_start(&stand_in, &joy, 77));
+    uint8_t s0 = pb_game_current_seat(&stand_in);
+    CHECK(s0 < 3);
+    stand_in.u.ddz.hands[s0] = rockets;
+    CHECK(pb_ddz_can_show(&stand_in.u.ddz, s0));
+    CHECK(pb_game_bot_action_auto(&stand_in, s0, &reason));
+    CHECK(!stand_in.u.ddz.shown[s0]);
+    CHECK_EQ(stand_in.u.ddz.bids[s0], 3); /* the strong hand still bids */
+
+    pb_game_t real_bot;
+    CHECK(pb_game_start(&real_bot, &joy, 77));
+    uint8_t s1 = pb_game_current_seat(&real_bot);
+    real_bot.u.ddz.hands[s1] = rockets;
+    CHECK(pb_game_bot_action(&real_bot, s1, &reason));
+    CHECK(real_bot.u.ddz.shown[s1]);
+
+    /* A revealed hand is public: the view of another seat carries it, and a
+     * seat that did not reveal stays null. Without this the client could only
+     * double the score, never show the cards. */
+    static char rbuf[8192];
+    pb_json_t rj;
+    pb_json_init(&rj, rbuf, sizeof(rbuf));
+    pb_game_view(&real_bot, (uint8_t)((s1 + 1) % 3), &rj, NULL);
+    CHECK(strstr(rbuf, "\"shownHands\":[") != NULL);
+    CHECK(strstr(rbuf, "[48,49,50,51,52,53]") != NULL); /* the revealed hand */
+    CHECK(strstr(rbuf, "null") != NULL);                /* the other seats */
 }
 
 static void test_doudizhu_full_game(void)
@@ -1672,6 +1760,80 @@ static void test_mahjong(void)
     CHECK(!pb_game_action(&game, s0, "play", 0, NULL, 0, &reason));
     CHECK(pb_game_action(&game, s0, "dingque", 0, NULL, 2, &reason));
     CHECK_EQ(pb_game_current_seat(&game), other);
+
+    CASE("mj 抢杠胡");
+    /* 欢乐麻将: a 补杠 opens a hu window before it stands. The tile stays in
+     * the kong seat's hand and the meld stays a 碰 while the table answers. */
+    g = mj_table();
+    mj_install(&g, 0, "5,0,1,2,3,4,6,7,8,9");
+    g.meld_count[0] = 1;
+    g.melds[0][0].type = PB_MJ_MELD_PENG;
+    g.melds[0][0].kind = 5;
+    g.melds[0][0].from = 1;
+    g.dingque[0] = 0xFF;
+    /* 5 as the pair, plus four runs: exactly the 13 tile wait on 5. */
+    mj_install(&g, 1, "5,9,10,11,12,13,14,15,16,17,18,19,20");
+    g.dingque[1] = 0xFF;
+    g.current = 0;
+    g.drew = true;
+    CHECK(pb_mj_action(&g, 0, "gang", NULL, 5, &reason));
+    CHECK_EQ(g.pending, PB_MJ_PEND_QIANGGANG);
+    CHECK_EQ(g.pending_seat, 1);
+    CHECK_EQ(g.melds[0][0].type, PB_MJ_MELD_PENG);
+    CHECK_EQ(g.hands[0].count[5], 1); /* still held while the table answers */
+    CHECK(pb_mj_action(&g, 1, "hu", NULL, 0, &reason));
+    CHECK(g.hu[1]);
+    CHECK_EQ(g.winner, 1);
+    CHECK_EQ(g.melds[0][0].type, PB_MJ_MELD_PENG); /* the kong never happened */
+    CHECK_EQ(g.hands[0].count[5], 0);              /* the robbed tile left */
+    CHECK(g.score_delta[0] < 0);
+    CHECK(g.score_delta[1] > 0);
+
+    CASE("mj 补杠 goes through when nobody robs it");
+    g = mj_table();
+    mj_install(&g, 0, "5,0,1,2,3,4,6,7,8,9");
+    g.meld_count[0] = 1;
+    g.melds[0][0].type = PB_MJ_MELD_PENG;
+    g.melds[0][0].kind = 5;
+    g.melds[0][0].from = 1;
+    g.dingque[0] = 0xFF;
+    g.current = 0;
+    g.drew = true;
+    CHECK(pb_mj_action(&g, 0, "gang", NULL, 5, &reason));
+    CHECK_EQ(g.pending, PB_MJ_PEND_NONE);
+    CHECK_EQ(g.melds[0][0].type, PB_MJ_MELD_GANG);
+    CHECK_EQ(g.hands[0].count[5], 0);
+
+    CASE("mj 查花猪 / 查大叫 on a drawn wall");
+    /* Exhaust the wall with one discard. seat 1 kept its 定缺 suit (花猪),
+     * seat 2 is 听, seats 0 and 3 are not: the 大叫 pays seat 2. */
+    g = mj_table();
+    g.wall_pos = PB_MJ_WALL;
+    mj_install(&g, 0, "26,0,1,2,3,4,6,7,8,9,10,11,12,13");
+    g.dingque[0] = 0xFF;
+    mj_install(&g, 1, "0,9");
+    g.dingque[1] = 0; /* characters is the missing suit and 0 is still held */
+    mj_install(&g, 2, "0,0,0,1,2,3,4,5,6,7,8,9,9");
+    g.dingque[2] = 0xFF;
+    mj_install(&g, 3, "0,1,2,4,5,7,10,12,15,18,20,22,25");
+    g.dingque[3] = 0xFF;
+    g.current = 0;
+    g.drew = true;
+    pb_tiles_t last = gd_set("26");
+    CHECK(pb_mj_action(&g, 0, "discard", &last, 0, &reason));
+    CHECK(g.finished);
+    CHECK(g.flower_pig[1]);
+    CHECK_EQ(g.flower_pig_count, 1);
+    CHECK(g.ready[2]);
+    CHECK(!g.flower_pig[2]);
+    CHECK(!g.ready[3]);
+    CHECK(g.score_delta[1] < 0); /* the pig pays every clean seat */
+    CHECK(g.score_delta[2] > 0); /* the 听 seat collects */
+    int32_t total = 0;
+    for (uint8_t s = 0; s < g.seats; s++) {
+        total += g.score_delta[s];
+    }
+    CHECK_EQ(total, 0);
 }
 
 /* ------------------------------------------------------------------------- */

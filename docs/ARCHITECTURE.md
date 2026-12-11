@@ -146,7 +146,8 @@ ESP32-S3 为 32 位目标，指针与 `size_t` 更小，实际占用只会更少
 DEALING ──发牌──► BIDDING ──最高叫分/三人叫完──► PLAYING ──有人出完──► OVER
                      │                                              ▲
                      └── 全部不叫 → 重新发牌（新 seed）               │
-房间层固定 auto_bid=true：DEALING 直接进入 PLAYING（地主按手牌强度选） └──┘
+BIDDING 阶段每个座位可以明牌（`show`，不消耗回合，每次整桌 ×2）      └──┘
+房间层用 auto_bid=false 走叫分；auto_bid=true 时 DEALING 直接进入 PLAYING（地主按手牌强度选）
 ```
 
 ### 5.2 跑得快

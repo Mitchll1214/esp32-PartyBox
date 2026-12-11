@@ -18,6 +18,9 @@ void pb_mj_config_default(pb_mj_config_t *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->base_score = 10;
     cfg->turn_seconds = 20;
+    /* 欢乐麻将: 抢杠胡 + 查花猪/查大叫 are the default settlement now that the
+     * rules live in the existing Mahjong entry instead of a second game id. */
+    cfg->joy_rules = true;
 }
 
 uint8_t pb_mj_kind_suit(uint8_t kind)
@@ -443,11 +446,32 @@ void pb_mj_start(pb_mj_t *g, const pb_mj_config_t *cfg, uint64_t seed)
  * Round flow
  * -------------------------------------------------------------------------- */
 
+/* 查花猪 / 查大叫, applied when the wall runs out. Defined with the scoring
+ * helpers further down; mj_end() is the only caller. */
+static void mj_settle_draw(pb_mj_t *g);
+
 static void mj_end(pb_mj_t *g)
 {
+    if (g->finished) {
+        return;
+    }
     g->phase = PB_MJ_PHASE_OVER;
     g->finished = true;
     g->pending = PB_MJ_PEND_NONE;
+}
+
+/* 流局: the wall is empty and nobody can draw any more. 欢乐麻将 settles
+ * 查花猪 / 查大叫 on exactly this ending; a round that stops because three
+ * seats already hu'd (血战到底) is not a draw and keeps the old settlement. */
+static void mj_end_draw(pb_mj_t *g)
+{
+    if (g->finished) {
+        return;
+    }
+    if (g->cfg.joy_rules) {
+        mj_settle_draw(g);
+    }
+    mj_end(g);
 }
 
 /* Move to the next seat that still plays. */
@@ -466,7 +490,7 @@ static bool mj_next_live(const pb_mj_t *g, uint8_t from, uint8_t *out)
 static void mj_draw(pb_mj_t *g, uint8_t seat)
 {
     if (g->wall_pos >= PB_MJ_WALL) {
-        mj_end(g);
+        mj_end_draw(g);
         return;
     }
     uint8_t kind = g->wall[g->wall_pos++];
@@ -565,6 +589,101 @@ static void mj_check_last(pb_mj_t *g)
     }
 }
 
+/* 听牌: the seat holds 3n+1 tiles and some tile would complete its hand.
+ * `best_fan` reports the best fan it could win on (used by 查大叫). */
+static bool mj_ting(const pb_mj_t *g, uint8_t seat, uint8_t *best_fan)
+{
+    if (!g || seat >= g->seats || g->hu[seat]) {
+        return false;
+    }
+    int total = 0;
+    for (int k = 0; k < PB_MJ_KINDS; k++) {
+        total += g->hands[seat].count[k];
+    }
+    /* Only a waiting shape (3n+1) can be 听; a 3n+2 hand would already have
+     * hu'd, and anything else is a broken count. */
+    if (total % 3 != 1) {
+        return false;
+    }
+    bool any = false;
+    uint8_t best = 0;
+    for (int k = 0; k < PB_MJ_KINDS; k++) {
+        uint8_t fan = 0;
+        if (mj_evaluate(g, seat, (uint8_t)k, NULL, &fan)) {
+            any = true;
+            if (fan > best) {
+                best = fan;
+            }
+        }
+    }
+    if (best_fan) {
+        *best_fan = best;
+    }
+    return any;
+}
+
+/* 查花猪 / 查大叫.
+ *
+ * 花猪: a seat that never got rid of its 定缺 suit at the end of the round.
+ * 大叫: a seat that is not 听 (cannot hu any tile) while others are. Both are
+ * part of the 欢乐麻将 settlement and only pay out on a drawn round, so this
+ * runs from mj_end_draw() with the table still in its final state. Amounts are
+ * a documented simplification (see pb/mahjong.h). */
+static void mj_settle_draw(pb_mj_t *g)
+{
+    if (!g || g->seats == 0 || g->seats > PB_MJ_MAX_PLAYERS) {
+        return;
+    }
+    uint8_t best_fan[PB_MJ_MAX_PLAYERS];
+    bool ting[PB_MJ_MAX_PLAYERS];
+    g->flower_pig_count = 0;
+    for (uint8_t s = 0; s < g->seats; s++) {
+        best_fan[s] = 0;
+        ting[s] = false;
+        g->flower_pig[s] = !g->hu[s] && mj_has_que_tile(g, s, 0xFF);
+        g->ready[s] = false;
+        if (g->flower_pig[s]) {
+            g->flower_pig_count++;
+            continue;
+        }
+        if (g->hu[s]) {
+            continue;
+        }
+        ting[s] = mj_ting(g, s, &best_fan[s]);
+        g->ready[s] = ting[s];
+    }
+
+    const int32_t unit = (int32_t)g->cfg.base_score;
+    /* 查花猪: every pig pays every clean seat four fan units. */
+    for (uint8_t s = 0; s < g->seats; s++) {
+        if (!g->flower_pig[s]) {
+            continue;
+        }
+        for (uint8_t o = 0; o < g->seats; o++) {
+            if (o == s || g->flower_pig[o]) {
+                continue;
+            }
+            g->score_delta[s] -= 4 * unit;
+            g->score_delta[o] += 4 * unit;
+        }
+    }
+    /* 查大叫: a seat that is neither hu'd, pig nor 听 pays every 听 seat the
+     * best fan that seat could have won on. */
+    for (uint8_t s = 0; s < g->seats; s++) {
+        if (g->hu[s] || g->flower_pig[s] || ting[s]) {
+            continue;
+        }
+        for (uint8_t o = 0; o < g->seats; o++) {
+            if (o == s || !ting[o]) {
+                continue;
+            }
+            int32_t pay = (int32_t)best_fan[o] * unit;
+            g->score_delta[s] -= pay;
+            g->score_delta[o] += pay;
+        }
+    }
+}
+
 /* --------------------------------------------------------------------------
  * Response windows (hu / peng / gang after a discard)
  * -------------------------------------------------------------------------- */
@@ -590,12 +709,22 @@ static bool mj_advance_pending(pb_mj_t *g)
                 }
                 if (can) {
                     g->pending_seat = s;
-                    g->pending = g->pending_stage == 0 ? PB_MJ_PEND_HU : PB_MJ_PEND_PENG;
+                    /* A 抢杠 window only ever asks for hu; keep its type so
+                     * mj_hu() knows the kong is still suspended. */
+                    if (g->pending != PB_MJ_PEND_QIANGGANG) {
+                        g->pending = g->pending_stage == 0 ? PB_MJ_PEND_HU : PB_MJ_PEND_PENG;
+                    }
                     return true;
                 }
             }
         }
         /* No candidate left in this stage: fall through to the next stage. */
+    }
+    if (g->pending == PB_MJ_PEND_QIANGGANG) {
+        /* Nobody can rob the kong. The caller completes it. */
+        g->pending = PB_MJ_PEND_NONE;
+        g->pending_seat = 0xFF;
+        return false;
     }
     if (g->pending_stage == 0) {
         g->pending_stage = 1;
@@ -756,6 +885,30 @@ static bool mj_hu(pb_mj_t *g, uint8_t seat, const char **reason)
             return false;
         }
         mj_add_win(g, seat, kind, from, false);
+        if (g->pending == PB_MJ_PEND_QIANGGANG) {
+            /* 抢杠胡: the 补杠 never happens. The tile leaves the kong seat's
+             * hand (it is the tile the winner just took), the 碰 stays a 碰 and
+             * the kong seat pays as the discarder. Play resumes at the kong
+             * seat's next live seat, exactly like a discard win. */
+            if (from < g->seats) {
+                pb_tiles_remove(&g->hands[from], kind, 1);
+                if (g->hand_count[from] > 0) {
+                    g->hand_count[from]--;
+                }
+            }
+            g->qiang_gang = false;
+            g->qg_seat = 0xFF;
+            g->qg_kind = 0xFF;
+            g->qg_meld = 0;
+            g->pending = PB_MJ_PEND_NONE;
+            g->pending_mask = 0;
+            g->pending_seat = 0xFF;
+            mj_check_last(g);
+            if (!g->finished) {
+                mj_pass_turn(g, from);
+            }
+            return true;
+        }
         mj_check_last(g);
         if (g->finished) {
             return true;
@@ -837,6 +990,29 @@ static bool mj_claim(pb_mj_t *g, uint8_t seat, bool gang, const char **reason)
     return true;
 }
 
+/* Finish a 补杠 that opened a 抢杠胡 window nobody claimed. The tile was left
+ * in the hand and the meld stayed a 碰 while the table was asked. */
+static void mj_complete_gang(pb_mj_t *g)
+{
+    uint8_t seat = g->qg_seat;
+    uint8_t kind = g->qg_kind;
+    uint8_t meld = g->qg_meld;
+    g->qiang_gang = false;
+    g->qg_seat = 0xFF;
+    g->qg_kind = 0xFF;
+    g->qg_meld = 0;
+    if (seat >= g->seats || meld >= g->meld_count[seat] ||
+        g->melds[seat][meld].type != PB_MJ_MELD_PENG ||
+        g->hands[seat].count[kind] < 1) {
+        return;
+    }
+    pb_tiles_remove(&g->hands[seat], kind, 1);
+    g->hand_count[seat] = (uint8_t)(g->hand_count[seat] - 1);
+    g->melds[seat][meld].type = PB_MJ_MELD_GANG;
+    g->drew = false;
+    mj_draw_replacement(g, seat);
+}
+
 static bool mj_pass_window(pb_mj_t *g, uint8_t seat, const char **reason)
 {
     if (g->pending == PB_MJ_PEND_NONE || g->pending_seat != seat) {
@@ -844,6 +1020,15 @@ static bool mj_pass_window(pb_mj_t *g, uint8_t seat, const char **reason)
             *reason = "nothing to pass";
         }
         return false;
+    }
+    if (g->pending == PB_MJ_PEND_QIANGGANG) {
+        /* Declining the rob keeps the kong alive; once the last seat passes the
+         * 补杠 actually happens. */
+        if (mj_advance_pending(g)) {
+            return true;
+        }
+        mj_complete_gang(g);
+        return true;
     }
     uint8_t from = g->pending_from;
     if (mj_advance_pending(g)) {
@@ -890,6 +1075,35 @@ static bool mj_self_gang(pb_mj_t *g, uint8_t seat, uint8_t kind, const char **re
     for (uint8_t i = 0; i < g->meld_count[seat]; i++) {
         if (g->melds[seat][i].kind == kind && g->melds[seat][i].type == PB_MJ_MELD_PENG &&
             g->hands[seat].count[kind] >= 1) {
+            /* 欢乐麻将 抢杠胡: before the 补杠 stands, every other live seat gets
+             * a chance to hu on that tile. The tile stays in the hand and the
+             * meld stays a 碰 until the window closes (mj_complete_gang). */
+            if (g->cfg.joy_rules && !g->qiang_gang && mj_live_count(g) > 1) {
+                g->qiang_gang = true;
+                g->qg_seat = seat;
+                g->qg_kind = kind;
+                g->qg_meld = i;
+                g->pending = PB_MJ_PEND_QIANGGANG;
+                g->pending_kind = kind;
+                g->pending_from = seat;
+                g->pending_seat = 0xFF;
+                g->pending_stage = 0;
+                g->pending_mask = 0;
+                /* The kong is suspended: the seat may not discard while the
+                 * table answers, so drop its draw flag. */
+                g->drew = false;
+                for (uint8_t s = 0; s < g->seats; s++) {
+                    if (s != seat && mj_live(g, s)) {
+                        g->pending_mask |= (uint8_t)(1u << s);
+                    }
+                }
+                if (mj_advance_pending(g)) {
+                    return true;
+                }
+                /* Nobody can rob it: the kong goes through. */
+                mj_complete_gang(g);
+                return true;
+            }
             pb_tiles_remove(&g->hands[seat], kind, 1);
             g->hand_count[seat] = (uint8_t)(g->hand_count[seat] - 1);
             g->melds[seat][i].type = PB_MJ_MELD_GANG;
@@ -1064,6 +1278,14 @@ bool pb_mj_bot_action(pb_mj_t *g, uint8_t seat, const char **reason)
                 *reason = "not being asked";
             }
             return false;
+        }
+        if (g->pending == PB_MJ_PEND_QIANGGANG) {
+            /* 抢杠胡: the only answers are hu or pass. Peng / gang would be
+             * rejected because the kong itself is what is being questioned. */
+            if (pb_mj_can_hu(g, seat, g->pending_kind)) {
+                return pb_mj_action(g, seat, "hu", NULL, 0, reason);
+            }
+            return pb_mj_action(g, seat, "pass", NULL, 0, reason);
         }
         if (pb_mj_can_hu(g, seat, g->pending_kind)) {
             return pb_mj_action(g, seat, "hu", NULL, 0, reason);

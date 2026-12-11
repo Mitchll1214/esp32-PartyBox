@@ -251,7 +251,19 @@ static bool zjh_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
     return pb_zjh_action(z, seat, &a, reason);
 }
 
+static bool game_bot_action(pb_game_t *g, uint8_t seat, bool allow_show, const char **reason);
+
 bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
+{
+    return game_bot_action(g, seat, true, reason);
+}
+
+bool pb_game_bot_action_auto(pb_game_t *g, uint8_t seat, const char **reason)
+{
+    return game_bot_action(g, seat, false, reason);
+}
+
+static bool game_bot_action(pb_game_t *g, uint8_t seat, bool allow_show, const char **reason)
 {
     if (!g || !g->started || g->over) {
         return false;
@@ -270,6 +282,19 @@ bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason)
         if (d->phase == PB_DDZ_PHASE_BIDDING) {
             uint8_t counts[PB_RANK_COUNT];
             pb_rank_counts(d->hands[seat], counts);
+            /* 欢乐斗地主 明牌: only a hand worth 3 points reveals itself. The
+             * reveal doubles the whole table, so a weak hand would just be
+             * handing the farmers a bigger loss. A seat played on behalf of a
+             * human (`allow_show == false`) never reveals: the player owns that
+             * decision. */
+            if (allow_show && pb_ddz_can_show(d, seat)) {
+                int strength = counts[PB_RANK_JOKER_BIG] * 4 + counts[PB_RANK_JOKER_SMALL] * 3 +
+                               counts[PB_RANK_2] * 2 + counts[PB_RANK_A];
+                if (strength >= 14) {
+                    pb_ddz_action_t show = {.type = PB_DDZ_ACTION_SHOW, .value = 0, .cards = 0};
+                    return pb_ddz_action(d, seat, &show, reason);
+                }
+            }
             uint8_t bid = pb_bot_ddz_bid(counts, d->bid_high, d->cfg.max_bid);
             pb_ddz_action_t a = {.type = PB_DDZ_ACTION_BID, .value = bid, .cards = 0};
             return pb_ddz_action(d, seat, &a, reason);
@@ -406,6 +431,10 @@ bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t car
             a.cards = cards;
         } else if (strcmp(type, "pass") == 0) {
             a.type = PB_DDZ_ACTION_PASS;
+        } else if (strcmp(type, "show") == 0) {
+            /* 欢乐斗地主 明牌: doubles the round and hands nothing else to the
+             * seat, so it only exists while the 叫分 round is open. */
+            a.type = PB_DDZ_ACTION_SHOW;
         } else {
             if (reason) {
                 *reason = "unknown action";
@@ -932,7 +961,51 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
         pb_json_key(out, "bombs");
         pb_json_int(out, d->bombs);
         pb_json_key(out, "multiplier");
-        pb_json_int(out, d->multiplier);
+        /* 欢乐斗地主 明牌: the reveals already double the table while the 叫分
+         * round is still open, so the banner has to show them. Once the hand
+         * settled, pb_ddz_settle() has folded show_count into the value and
+         * doubling again here would count the reveals twice. */
+        int32_t shown_mult = d->multiplier;
+        if (d->phase != PB_DDZ_PHASE_OVER && d->cfg.show_doubles) {
+            for (uint8_t i = 0; i < d->show_count && shown_mult <= 16384; i++) {
+                shown_mult *= 2;
+            }
+        }
+        pb_json_int(out, shown_mult);
+        /* 欢乐斗地主 明牌: which seats have revealed and how many doublings the
+         * reveal added. `showDoubles` tells the client whether the button is
+         * part of this ruleset at all. */
+        pb_json_key(out, "showDoubles");
+        pb_json_bool(out, d->cfg.show_doubles);
+        pb_json_key(out, "showCount");
+        pb_json_int(out, d->show_count);
+        pb_json_key(out, "shown");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, s < PB_DDZ_PLAYERS && d->shown[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "canShow");
+        pb_json_bool(out, seat < g->seats && pb_ddz_can_show(d, seat));
+        /* 欢乐斗地主 明牌: a revealed hand is public. Each entry is either the
+         * seat's current cards or null; the list shrinks as the seat plays, so
+         * the table keeps seeing exactly what that seat still holds. */
+        pb_json_key(out, "shownHands");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            if (s < PB_DDZ_PLAYERS && d->shown[s]) {
+                uint8_t ids[PB_CARD_COUNT];
+                int n = pb_cards_to_array(d->hands[s], ids, PB_CARD_COUNT);
+                pb_json_arr_open(out);
+                for (int i = 0; i < n; i++) {
+                    pb_json_int(out, ids[i]);
+                }
+                pb_json_arr_close(out);
+            } else {
+                pb_json_null(out);
+            }
+        }
+        pb_json_arr_close(out);
         pb_json_key(out, "cardsLeft");
         pb_json_arr_open(out);
         for (uint8_t s = 0; s < g->seats; s++) {
@@ -1150,6 +1223,23 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
             pb_json_bool(out, m->hu[s]);
         }
         pb_json_arr_close(out);
+        /* 欢乐麻将: 查花猪 / 查大叫 verdicts, only meaningful once the round has
+         * ended. `flowerPig` marks the seats that never dropped their 定缺
+         * suit; `ready` marks the seats that were 听 when the wall ran out. */
+        pb_json_key(out, "joyRules");
+        pb_json_bool(out, m->cfg.joy_rules);
+        pb_json_key(out, "flowerPig");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, m->flower_pig[s]);
+        }
+        pb_json_arr_close(out);
+        pb_json_key(out, "ready");
+        pb_json_arr_open(out);
+        for (uint8_t s = 0; s < g->seats; s++) {
+            pb_json_bool(out, m->ready[s]);
+        }
+        pb_json_arr_close(out);
         pb_json_key(out, "winners");
         pb_json_arr_open(out);
         for (uint8_t i = 0; i < m->win_count; i++) {
@@ -1191,7 +1281,8 @@ void pb_game_view(const pb_game_t *g, uint8_t seat, pb_json_t *out, pb_cards_t *
             pb_json_str(out, m->pending == PB_MJ_PEND_HU ? "hu"
                           : m->pending == PB_MJ_PEND_PENG ? "peng"
                           : m->pending == PB_MJ_PEND_GANG ? "gang"
-                                                          : "none");
+                          : m->pending == PB_MJ_PEND_QIANGGANG ? "qianggang"
+                                                               : "none");
             pb_json_key(out, "tile");
             pb_json_int(out, m->pending_kind);
             pb_json_key(out, "from");

@@ -51,11 +51,11 @@
 
 | 游戏 | `action` | 附带的 `cards` / `value` |
 |------|----------|--------------------------|
-| 斗地主 | `play` / `pass` | `cards` 为牌 ID 数组 |
+| 斗地主 | `play` / `pass` / `show` | `cards` 为牌 ID 数组；`show` 是欢乐斗地主的明牌，不带参数 |
 | 跑得快 | `play` / `pass` | `cards` 为牌 ID 数组 |
 | 炸金花 | `look` / `call` / `raise` / `fold` / `compare` | `raise` 的 `value` 为底注倍数，`compare` 的 `value` 为目标座位 |
 | 掼蛋 | `play` / `pass` | `cards` 为牌 ID 数组（允许重复 ID） |
-| 四川麻将 | `dingque` / `discard` / `peng` / `gang` / `hu` / `pass` | `dingque` 的 `value` 为 0..2（万/条/筒），`discard` 的 `cards` 恰好一张 |
+| 四川麻将 | `dingque` / `discard` / `peng` / `gang` / `hu` / `pass` | `dingque` 的 `value` 为 0..2（万/条/筒），`discard` 的 `cards` 恰好一张；`pending.type == "qianggang"` 的窗口里只接受 `hu` / `pass` |
 | 牛牛 | `bet` | `value` 为下注档数 1..`maxBet`；庄家不下注，收牌由服务器统一公开 |
 
 ### 3.1 hello
@@ -105,7 +105,7 @@
 - 服务器校验：轮到你、牌在手里、牌型合法、能压过上一手。
 - 拒绝时返回 `error`，`message` 是原因（如 `illegal combo`、`not your turn`、
   `must play when leading`）。
-- 房间流程固定使用自动叫分，因此正常情况下不会出现 `bid`；协议保留该动作。
+- 房间流程走 1–3 分叫分：`bid` 是正常动作，明牌是 `show`（不带参数）。
 - 牛牛只有 `bet` 一个主动作，`value` 取 1..`maxBet`（视图里给出上限）。
   庄家不下注；最后一家下注完成后服务器统一亮牌并结算，没有单独的「开牌」指令。
 
@@ -254,6 +254,8 @@
 | `landlord` | 座位号或 `null` | — | — |
 | `bidHigh` / `bombs` / `multiplier` | ✅ | — | — |
 | `bids` / `bidLeader` / `maxBid` | 每个座位的叫分（`-1` = 还没叫，`0` = 不叫）、当前最高叫分者、叫分上限（默认 3） | — | — |
+| `showDoubles` / `showCount` / `shown` / `canShow` | 欢乐斗地主明牌：本桌是否允许明牌、全桌明牌次数、每座位是否已明牌、你此刻能否明牌 | — | — |
+| `shownHands` | 已明牌座位的当前手牌（其余为 `null`），未明牌座位仍只有 `cardsLeft` | — | — |
 | `level` / `levelRank` / `promoted` / `matchOver` | — | — | 级数 0..12、级牌 rank、本局升级数、是否过 A |
 | `finishOrder` | — | — | 已出完的座位，按名次排列 |
 | `cardsLeft` | 每座位剩余张数 | 同左 | 同左 |
@@ -295,7 +297,9 @@
 | `winners` | 已胡记录 `[{seat, type, fan, tile, zimo}]` |
 | `discards` | 牌河 `[{tile, from}]` |
 | `hand` | **只有你自己的牌**（牌 ID，最多 4 张重复） |
-| `pending` | 当前响应窗口 `{type:"hu"/"peng"/"gang", tile, from, seat}`，无则为 `null` |
+| `pending` | 当前响应窗口 `{type:"hu"/"peng"/"gang"/"qianggang", tile, from, seat}`，无则为 `null` |
+| `joyRules` | 本桌是否启用欢乐麻将规则（抢杠胡 / 查花猪 / 查大叫） |
+| `flowerPig` / `ready` | 每座位是否花猪 / 流局时是否听牌；只在 `phase == "over"` 时有意义 |
 
 `pending.seat` 是**当前轮到响应的座位**（服务端逐个询问），只有该座位能提交
 `hu` / `peng` / `gang` / `pass`；其他客户端只显示「等待」。
@@ -424,7 +428,7 @@
 - 昵称按 UTF-8 字节截断到 23 字节，且裁剪时不切断多字节字符（前端把输入限制为 12 字符）。
 - 昵称中的控制字符（C0 与 DEL）会被丢弃：它们不显示，而 JSON 会把每个字节转义成
   6 字节，若原样存储会让一条战绩超出行缓冲、整条落不了盘。
-- 斗地主不使用叫分界面（自动叫分），`bid` 动作仅对规则引擎有意义。
+- 斗地主走 1–3 分叫分（`bid`），叫分阶段可用 `show` 明牌；不做「抢地主」与「加倍卡」。
 - 掼蛋不做「逢人配」，也不做进贡 / 还贡；四家固定 0 号位开局。
 - 四川麻将不做吃，番型为简化版；响应窗口按座位逐个询问。
 - 炸金花不做闷牌，达到 `max_rounds` 强制摊牌。

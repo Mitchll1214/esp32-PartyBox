@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"
      role="img" aria-labelledby="heroTitle heroDesc">
   <title id="heroTitle">ESP32 PartyBox — 局域网多人棋牌服务器</title>
-  <desc id="heroDesc">左侧是项目名称与真实数据：2292 项主机测试通过、五款完整游戏、六个前端资源内嵌固件。右侧是一张真实牌桌界面：斗地主房间 #1，底分 50，两名对手分别剩 17 张和 12 张，桌面已出一对 7 等待你回应，下方是你自己的六张手牌。</desc>
+  <desc id="heroDesc">左侧是项目名称与真实数据：2381 项主机测试通过、六款完整游戏、六个前端资源内嵌固件。右侧是一张真实牌桌界面：斗地主房间 #1，底分 50，两名对手分别剩 17 张和 12 张，桌面已出一对 7 等待你回应，下方是你自己的六张手牌。</desc>
 
   <defs>
     <radialGradient id="ambient" cx="50%" cy="-10%" r="90%">
@@ -33,12 +33,12 @@
     <g id="facts" font-family="&#39;Microsoft YaHei&#39;, &#39;PingFang SC&#39;, &#39;Segoe UI&#39;, sans-serif">
       <rect x="0" y="306" width="3" height="34" rx="1.5" fill="#f5a524"/>
       <text x="16" y="316" font-family="Consolas, SFMono-Regular, ui-monospace, Menlo, monospace"
-            font-size="24" font-weight="700" fill="#e8eefb">2292</text>
+            font-size="24" font-weight="700" fill="#e8eefb">2381</text>
       <text x="16" y="338" font-size="18" fill="#93a4c2">项主机测试断言</text>
 
       <rect x="196" y="306" width="3" height="34" rx="1.5" fill="#2fbf71"/>
       <text x="212" y="316" font-family="Consolas, SFMono-Regular, ui-monospace, Menlo, monospace"
-            font-size="24" font-weight="700" fill="#e8eefb">5</text>
+            font-size="24" font-weight="700" fill="#e8eefb">6</text>
       <text x="212" y="338" font-size="18" fill="#93a4c2">款游戏完整对局</text>
 
       <rect x="392" y="306" width="3" height="34" rx="1.5" fill="#2b3f61"/>

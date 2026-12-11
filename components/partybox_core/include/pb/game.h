@@ -84,6 +84,11 @@ bool pb_game_action(pb_game_t *g, uint8_t seat, const char *type, pb_cards_t car
  * had no action to take (should not happen while the round is live). */
 bool pb_game_bot_action(pb_game_t *g, uint8_t seat, const char **reason);
 
+/* The same, for a seat the lobby plays on behalf of a human who timed out or
+ * dropped. It never takes the optional reveals (欢乐斗地主 明牌): those turn a
+ * private hand into table information and only the player may choose that. */
+bool pb_game_bot_action_auto(pb_game_t *g, uint8_t seat, const char **reason);
+
 /* Is it `seat`'s turn? */
 bool pb_game_is_turn(const pb_game_t *g, uint8_t seat);
 

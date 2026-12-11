@@ -147,6 +147,7 @@ static const char *reason_zh(const char *reason)
         {"bid expected", "这一步应该叫分"},
         {"bid out of range", "叫分超出范围"},
         {"bid too low", "叫分必须高于当前最高分"},
+        {"cannot show now", "现在不能明牌，只能在自己的叫分回合亮牌"},
     };
     if (!reason) {
         return "操作被拒绝";
@@ -1453,6 +1454,19 @@ static bool seat_autoplays(const pb_room_t *r, uint8_t seat)
     return s->robot || !s->connected || s->strikes >= PB_AUTOPLAY_STRIKES;
 }
 
+/* Play one seat on the lobby's behalf. A real robot may take the optional
+ * reveals (欢乐斗地主 明牌); a seat the lobby covers for a human -- disconnected,
+ * timed out, or left mid-hand (`departed`) -- may not, because a reveal would
+ * put that player's private hand on the table without them asking for it. */
+static bool room_play_for(pb_room_t *r, uint8_t seat, const char **reason)
+{
+    const pb_room_seat_t *s = &r->seat[seat];
+    if (s->robot && !s->departed) {
+        return pb_game_bot_action(&r->game_state, seat, reason);
+    }
+    return pb_game_bot_action_auto(&r->game_state, seat, reason);
+}
+
 static void room_step_bots(pb_lobby_t *l, pb_room_t *r)
 {
     uint8_t guard = 0;
@@ -1465,7 +1479,7 @@ static void room_step_bots(pb_lobby_t *l, pb_room_t *r)
             break;
         }
         const char *reason = NULL;
-        if (!pb_game_bot_action(&r->game_state, cur, &reason)) {
+        if (!room_play_for(r, cur, &reason)) {
             break;
         }
         if (pb_game_over(&r->game_state)) {
@@ -1571,7 +1585,7 @@ void pb_lobby_tick(pb_lobby_t *l, uint64_t now_ms)
                 /* Timeout: the robot plays for the absent player. */
                 r->seat[cur].strikes++;
                 const char *reason = NULL;
-                pb_game_bot_action(&r->game_state, cur, &reason);
+                room_play_for(r, cur, &reason);
                 r->turn_deadline_ms = 0;
                 r->robot_deadline_ms = 0;
                 if (pb_game_over(&r->game_state)) {

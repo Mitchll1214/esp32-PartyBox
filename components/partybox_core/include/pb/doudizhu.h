@@ -44,6 +44,9 @@ typedef enum {
     PB_DDZ_ACTION_BID = 0, /* value 0..3 (0 = pass on bidding) */
     PB_DDZ_ACTION_PLAY,    /* cards bitmap */
     PB_DDZ_ACTION_PASS,
+    /* 欢乐斗地主: reveal the hand before the landlord is decided. Does not
+     * consume the turn; each reveal doubles the round multiplier. */
+    PB_DDZ_ACTION_SHOW,
 } pb_ddz_action_type_t;
 
 typedef struct {
@@ -63,6 +66,9 @@ typedef struct {
     bool auto_bid;          /* skip bidding, pick landlord by rocket/first player */
     bool bomb_doubles;      /* every bomb/rocket doubles the multiplier */
     bool spring_doubles;    /* landlord wins without farmers playing a single card */
+    /* 欢乐斗地主 明牌: a seat may reveal its hand before the landlord is
+     * decided. Each reveal doubles the multiplier (腾讯规则里的"明牌加倍"). */
+    bool show_doubles;
     uint16_t turn_seconds;  /* used by the network layer for timeouts */
 } pb_ddz_config_t;
 
@@ -96,6 +102,12 @@ typedef struct {
     uint8_t plays[PB_DDZ_PLAYERS]; /* number of tricks played per player */
     uint16_t turns;            /* actions processed, guards against runaway loops */
 
+    /* 明牌: seats that revealed their hand, and how often the multiplier has
+     * been doubled for it. Kept separate from `multiplier` so the settlement
+     * can recompute the total from the round's facts. */
+    bool shown[PB_DDZ_PLAYERS];
+    uint8_t show_count;
+
     /* Result */
     bool finished;
     uint8_t winner;            /* 255 = not decided */
@@ -124,6 +136,11 @@ bool pb_ddz_is_turn(const pb_ddz_t *g, uint8_t player);
  * player's hand; used by the "hint" button and the robot. Returns 0 when the
  * player must pass (only when following). */
 int pb_ddz_legal_plays(const pb_ddz_t *g, uint8_t player, pb_combo_t *out, int out_max);
+
+/* 欢乐斗地主: may `player` reveal its hand right now? True only while the
+ * landlord is still being decided, the rule is enabled and the seat has not
+ * shown already. */
+bool pb_ddz_can_show(const pb_ddz_t *g, uint8_t player);
 
 /* Replace cards with a fresh deal but keep the configuration. */
 void pb_ddz_redeal(pb_ddz_t *g, uint64_t seed);
