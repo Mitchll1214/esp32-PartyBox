@@ -173,6 +173,13 @@ void app_main(void)
     esp_err_t err = pb_http_start(&s_lobby, &s_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "http server failed: %s", esp_err_to_name(err));
+    } else if (pb_wifi_ap_active() && !s_cfg.wifi_ssid[0]) {
+        /* First boot: the AP is the only reachable interface, and pb_wifi_ip()
+         * reports the *station* address, which is 0.0.0.0 until a router is
+         * joined. Printing that would send the user to an address that does
+         * not answer. */
+        ESP_LOGI(TAG, "join Wi-Fi '%s', then open http://%s/",
+                 s_cfg.ap_ssid, pb_wifi_ap_ip());
     } else {
         ESP_LOGI(TAG, "open http://%s/ in a browser on the same LAN",
                  pb_wifi_ip());
