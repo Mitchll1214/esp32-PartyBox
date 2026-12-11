@@ -3620,6 +3620,104 @@ static void test_lobby_reconnect_result(void)
 
 /* ------------------------------------------------------------------------- */
 
+/* Every game must be playable through the lobby, not only through its own
+ * engine: the per-game suites drive the state machines directly, while this
+ * walks the path the device takes. A room is created by one human, robots fill
+ * the rest, and the clock is advanced without that human ever acting - so each
+ * of their turns goes through the timeout-autoplay path a dropped phone hits.
+ * The hand has to settle into exactly one record that still names the human. */
+static void test_lobby_all_games_end_to_end(void)
+{
+    static const pb_game_id_t games[] = {
+        PB_GAME_DOUDIZHU, PB_GAME_PAODEKUAI, PB_GAME_ZHAJINHUA,
+        PB_GAME_GUANDAN,  PB_GAME_MAHJONG,   PB_GAME_NIUNIU,
+    };
+    static char scratch[16384];
+    static pb_lobby_t lobby;
+    static fake_net_t net;
+
+    for (size_t gi = 0; gi < sizeof(games) / sizeof(games[0]); gi++) {
+        const pb_game_id_t game = games[gi];
+        char label[96];
+        snprintf(label, sizeof(label), "%s plays a whole hand through the lobby",
+                 pb_game_slug(game));
+        CASE(label);
+
+        fake_reset(&net);
+        pb_lobby_sink_t sink = {.ctx = &net, .send = fake_send, .broadcast = fake_broadcast};
+        pb_config_t cfg;
+        pb_config_defaults(&cfg);
+        cfg.robot_confirm_required = false;
+        cfg.robot_fill_delay_s = 0;
+        CHECK(pb_lobby_init(&lobby, &cfg, scratch, sizeof(scratch), &sink));
+
+        uint8_t conn = pb_lobby_connect(&lobby, "tester", NULL);
+        CHECK(conn < PB_MAX_CONNS);
+        uint8_t seats = pb_game_default_seats(game);
+        CHECK(seats >= 2);
+        uint8_t room = pb_lobby_create_room(&lobby, conn, game, seats, 10);
+        CHECK(room < PB_MAX_ROOMS);
+        const int before = pb_records_count(&lobby.records);
+
+        CHECK(pb_lobby_start(&lobby, conn, NULL));
+        CHECK_EQ(lobby.rooms[room].state, PB_ROOM_PLAYING);
+
+        uint8_t robots = 0;
+        for (uint8_t s = 0; s < seats; s++) {
+            if (lobby.rooms[room].seat[s].robot) {
+                robots++;
+            }
+        }
+        CHECK_EQ(robots, seats - 1);
+
+        uint64_t now = 1000;
+        int guard = 0;
+        while (lobby.rooms[room].state == PB_ROOM_PLAYING && guard++ < 60000) {
+            now += 200;
+            pb_lobby_tick(&lobby, now);
+        }
+        CHECK_EQ(lobby.rooms[room].state, PB_ROOM_SETTLED);
+        CHECK_EQ(pb_records_count(&lobby.records), before + 1);
+
+        pb_record_t *rec = NULL;
+        CHECK_EQ(pb_records_latest(&lobby.records, &rec, 1), 1);
+        if (rec) {
+            CHECK_EQ(rec->game, (uint8_t)game);
+            int humans = 0;
+            int bots = 0;
+            bool named = false;
+            for (int i = 0; i < rec->player_count; i++) {
+                if (rec->players[i].robot) {
+                    bots++;
+                } else {
+                    humans++;
+                    if (strcmp(rec->players[i].name, "tester") == 0) {
+                        named = true;
+                    }
+                }
+            }
+            CHECK_EQ(humans, 1);
+            CHECK_EQ(bots, seats - 1);
+            CHECK(named);
+        }
+
+        /* Every frame this table produced must fit the 16 KiB scratch the
+         * device hands the lobby; a longer one would be replaced by an error
+         * frame at the wire. */
+        bool fits = true;
+        for (int c = 0; c < PB_MAX_CONNS; c++) {
+            for (int i = 0; i < 24 && i < net.count[c]; i++) {
+                if (strlen(net.msgs[c][i]) >= 16384) {
+                    fits = false;
+                }
+            }
+        }
+        CHECK(fits);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+
 static void test_client_policy(void)
 {
     CASE("idle timeout conversion and disable switch");
@@ -3914,6 +4012,8 @@ int main(void)
     test_lobby_vote_once();
     fprintf(stderr, "== test_lobby_reconnect_result\n");
     test_lobby_reconnect_result();
+    fprintf(stderr, "== test_lobby_all_games_end_to_end\n");
+    test_lobby_all_games_end_to_end();
     fprintf(stderr, "== test_client_policy\n");
     test_client_policy();
     fprintf(stderr, "== test_client_ap_idle\n");
