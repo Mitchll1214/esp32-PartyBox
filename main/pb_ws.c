@@ -522,7 +522,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-void pb_ws_open_callback(httpd_handle_t hd, int sockfd)
+esp_err_t pb_ws_open_callback(httpd_handle_t hd, int sockfd)
 {
     if (pb_ws_lock()) {
         for (int i = 0; i < WS_MAX_CLIENTS; i++) {
@@ -544,6 +544,10 @@ void pb_ws_open_callback(httpd_handle_t hd, int sockfd)
     pb_clients_on_open(sockfd);
     ESP_LOGI(TAG, "client connected (fd %d)", sockfd);
     (void)hd;
+    /* Accept the connection even without a free WS slot: such a socket is still
+     * counted as a lurker above, and pb_clients releases it when space or the
+     * idle policy demands. Returning anything else makes httpd close it now. */
+    return ESP_OK;
 }
 
 void pb_ws_close_callback(httpd_handle_t hd, int sockfd)

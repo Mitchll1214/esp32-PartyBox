@@ -79,8 +79,12 @@ void pb_ws_notice(const char *message);
 void pb_ws_tick(void);
 
 /* Socket callbacks handed to httpd_config_t before httpd_start(). The client
- * table is filled here, so without them no message could ever be delivered. */
-void pb_ws_open_callback(httpd_handle_t hd, int sockfd);
+ * table is filled here, so without them no message could ever be delivered.
+ *
+ * open_fn must return esp_err_t: httpd closes the socket immediately when it
+ * sees anything but ESP_OK (see httpd_sess_new). A void function leaves that
+ * return value to whatever the ABI happened to leave in the register. */
+esp_err_t pb_ws_open_callback(httpd_handle_t hd, int sockfd);
 void pb_ws_close_callback(httpd_handle_t hd, int sockfd);
 
 #ifdef __cplusplus
