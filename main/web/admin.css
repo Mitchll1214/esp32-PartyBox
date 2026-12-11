@@ -2,13 +2,17 @@
  * outside the device. Shares the game client's palette. */
 
 :root {
-  --bg: #0b1220;
-  --panel: #16233a;
-  --panel-2: #1e2f4d;
-  --line: #2b3f61;
+  --bg: #0a0f1e;
+  --bg-2: #0d1428;
+  --panel: #131c33;
+  --panel-2: #1b2745;
+  --line: #263659;
   --text: #e8eefb;
   --muted: #93a4c2;
-  --accent: #f5a524;
+  /* 需求 9：深色科技风 + 蓝紫强调。--accent-rgb exists so the tinted
+   * backgrounds below can be written as rgba(var(--accent-rgb), .15). */
+  --accent: #7c8cff;
+  --accent-rgb: 124, 140, 255;
   --accent-2: #2fbf71;
   --danger: #e5484d;
 }
@@ -28,17 +32,105 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
-  background: rgba(11, 18, 32, .9);
+  background: rgba(10, 15, 30, .92);
+  backdrop-filter: blur(8px);
   position: sticky;
   top: 0;
   z-index: 5;
 }
-.brand { font-weight: 700; color: var(--accent); }
+.brand { font-weight: 700; color: var(--accent); letter-spacing: .3px; }
+.top-actions { display: flex; align-items: center; gap: 10px; }
 .back { color: var(--muted); text-decoration: none; font-size: 14px; }
+.back:hover { color: var(--text); }
 
-main { max-width: 680px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+/* ---------- shell: sidebar + content ---------- */
+
+.shell {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.sidebar {
+  position: sticky;
+  top: 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  background: rgba(var(--accent-rgb), .05);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.nav-item {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: var(--muted);
+  text-decoration: none;
+  border-left: 2px solid transparent;
+}
+.nav-item:hover { color: var(--text); background: rgba(var(--accent-rgb), .08); }
+.nav-item.active {
+  color: var(--text);
+  background: rgba(var(--accent-rgb), .14);
+  border-left-color: var(--accent);
+  font-weight: 600;
+}
+
+main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+.panel { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 72px; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.panel-head h2 { font-size: 18px; margin: 0; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.card-head h2 { margin: 0; }
+
+/* ---------- dashboard metrics ---------- */
+
+.metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  background: linear-gradient(160deg, var(--panel) 0%, var(--bg-2) 100%);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+.metric .m-label { font-size: 12px; color: var(--muted); }
+.metric .m-value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; word-break: break-all; }
+.metric .m-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.metric.accent { border-color: rgba(var(--accent-rgb), .45); }
+.metric.accent .m-value { color: var(--accent); }
+.metric.ok .m-value { color: var(--accent-2); }
+.metric.warn .m-value { color: var(--danger); }
+
+/* ---------- room overview (read-only) ---------- */
+
+.rooms { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rooms .empty { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+.room-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border-radius: 9px;
+  border-left: 3px solid var(--line);
+}
+.room-row.waiting { border-left-color: var(--accent); }
+.room-row.playing { border-left-color: var(--accent-2); }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 h2 { font-size: 16px; margin: 0 0 12px; }
@@ -121,10 +213,51 @@ input[type="checkbox"] { width: auto; }
   padding: 10px 16px; border-radius: 999px; font-size: 14px; max-width: 90vw; z-index: 20;
 }
 
-.foot { max-width: 680px; margin: 0 auto; padding: 0 16px; display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+.foot { max-width: 1080px; margin: 0 auto; padding: 0 16px 24px; display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
 .foot a { color: var(--muted); }
+
+/* 移动端 (design doc 9.1): the sidebar folds into a horizontal strip under the
+ * top bar. One nav kept, not a second menu: the same anchors, just laid out
+ * flat, so the page never has two competing navigations. */
+@media (max-width: 760px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+  .sidebar {
+    position: sticky;
+    top: 56px;
+    z-index: 4;
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 6px;
+    gap: 4px;
+    background: rgba(13, 20, 40, .96);
+    backdrop-filter: blur(8px);
+    scrollbar-width: none;
+  }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .nav-item {
+    flex: 0 0 auto;
+    padding: 7px 12px;
+    font-size: 13px;
+    border-left: 0;
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+  }
+  .nav-item.active { border-left-color: transparent; border-bottom-color: var(--accent); }
+  .panel { scroll-margin-top: 110px; }
+  .foot { padding: 0 12px 20px; }
+}
 
 @media (max-width: 420px) {
   .grid4 { grid-template-columns: 1fr 1fr; }
   .games { grid-template-columns: 1fr; }
+  .grid2 { grid-template-columns: 1fr; }
+  .metrics { grid-template-columns: 1fr 1fr; }
+  .metric .m-value { font-size: 17px; }
+  /* 每个游戏四档底分在窄屏上会挤成一条细缝，改成两行。 */
+  .stake-row { grid-template-columns: 1fr 1fr; }
+  .stake-row > .name { grid-column: 1 / -1; padding-bottom: 0; }
 }

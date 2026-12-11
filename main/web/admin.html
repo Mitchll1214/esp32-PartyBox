@@ -9,151 +9,229 @@
 <body>
 
 <header class="topbar">
-  <div class="brand">PartyBox 管理后台</div>
-  <a class="back" href="/">返回游戏</a>
+  <div class="brand">PartyBox 控制台</div>
+  <div class="top-actions">
+    <button class="btn primary sm" data-save>保存配置</button>
+    <a class="back" href="/">返回游戏</a>
+  </div>
 </header>
 
-<main>
+<div class="shell">
+  <!-- 桌面端侧边栏，移动端是横向可滚动的标签条。锚点本身负责跳转，
+       admin.js 只额外维护一个 .active，避免一屏里出现两套导航状态。 -->
+  <nav class="sidebar" id="nav" aria-label="后台分区">
+    <a class="nav-item" href="#panel-dash">设备仪表盘</a>
+    <a class="nav-item" href="#panel-net">网络管理</a>
+    <a class="nav-item" href="#panel-game">游戏配置</a>
+    <a class="nav-item" href="#panel-rooms">房间概览</a>
+    <a class="nav-item" href="#panel-clients">在线设备</a>
+    <a class="nav-item" href="#panel-records">战绩管理</a>
+    <a class="nav-item" href="#panel-ota">固件更新</a>
+    <a class="nav-item" href="#panel-system">系统设置</a>
+  </nav>
 
-  <section class="card" id="statusCard">
-    <h2>设备状态</h2>
-    <dl class="kv" id="statusKv"><dt>读取中…</dt><dd></dd></dl>
-    <div class="row">
-      <button class="btn ghost" id="btnStatusRefresh">刷新</button>
-      <button class="btn danger" id="btnRestart">重启设备</button>
-    </div>
-  </section>
+  <main>
 
-  <section class="card" id="clientsCard">
-    <h2>在线设备</h2>
-    <p class="muted small">连上本机热点、或正占着服务器连接的设备。只有「已入座」的玩家会被自动豁免；
-      其余长时间没有任何访问的设备会按下面的空闲时长自动断开，避免占满连接名额。</p>
-    <dl class="kv" id="clientsKv"><dt>读取中…</dt><dd></dd></dl>
-    <ul class="devices" id="deviceList"></ul>
-    <div class="row">
-      <button class="btn ghost" id="btnClientsRefresh">刷新</button>
-      <button class="btn ghost" id="btnReleaseIdle">立即清理空闲连接</button>
-    </div>
-    <p class="hint" id="clientsHint"></p>
-  </section>
+    <!-- =================== 1. 设备仪表盘 =================== -->
+    <section class="panel" id="panel-dash">
+      <div class="panel-head">
+        <h2>设备仪表盘</h2>
+        <span class="muted small" id="dashTime"></span>
+      </div>
 
-  <section class="card">
-    <h2>管理令牌</h2>
-    <p class="muted small">设备未设置令牌时，同一局域网内任何人都能修改配置。建议设置一个令牌。</p>
-    <label class="field">
-      <span>X-Admin-Token</span>
-      <input id="adminToken" type="password" placeholder="留空表示不修改" autocomplete="off">
-    </label>
-  </section>
+      <!-- 指标全部来自 /api/status.device 与 wifi 的真实字段。设备不报告
+           PSRAM，因此这里不出现 PSRAM 卡片：拿 Heap 冒充 PSRAM 是不允许的。 -->
+      <div class="metrics" id="metrics">
+        <div class="metric"><span class="m-label">读取中…</span></div>
+      </div>
 
-  <section class="card">
-    <h2>Wi-Fi 连接</h2>
-    <label class="field">
-      <span>SSID（2.4GHz）</span>
-      <input id="wifiSsid" maxlength="32" placeholder="家庭路由器名称">
-    </label>
-    <label class="field">
-      <span>密码</span>
-      <input id="wifiPassword" type="password" maxlength="64" placeholder="留空表示不修改">
-    </label>
-    <div class="row">
-      <button class="btn ghost" id="btnScan">扫描附近网络</button>
-    </div>
-    <ul class="scan" id="scanList"></ul>
-    <label class="field">
-      <span>热点模式</span>
-      <select id="apMode">
-        <option value="0">关闭（只连路由器）</option>
-        <option value="1">连不上路由器时开启（配网用）</option>
-        <option value="2">常开（手机直连本机打牌）</option>
-      </select>
-    </label>
-    <p class="muted small">只有<b>常开</b>模式才能看到并踢掉连着本机热点的设备：设备自己当热点时，
-      被踢的手机无法自行回连；只连路由器时，最多只能断开它的连接。</p>
-    <label class="field">
-      <span>配网热点名称</span>
-      <input id="apSsid" maxlength="32">
-    </label>
-    <div class="grid2">
-      <label class="field">
-        <span>热点最多接入设备数</span>
-        <input id="apMaxClients" type="number" min="1" max="10">
-      </label>
-      <label class="field">
-        <span>空闲多久自动断开（分钟）</span>
-        <input id="idleKickMinutes" type="number" min="0" max="60">
-      </label>
-    </div>
-    <p class="muted small">空闲判定：没入座的连接，只要这段时间内既没有访问游戏页、也没有
-      WebSocket 通讯就断开。<b>0 表示不自动断开</b>，只保留后台手动踢人。</p>
-  </section>
+      <div class="card">
+        <div class="card-head">
+          <h2>详细状态</h2>
+          <button class="btn ghost sm" id="btnStatusRefresh">刷新</button>
+        </div>
+        <dl class="kv" id="statusKv"><dt>读取中…</dt><dd></dd></dl>
+      </div>
+    </section>
 
-  <section class="card">
-    <h2>牌桌默认值</h2>
-    <div class="grid2">
-      <label class="field">
-        <span>最大房间数</span>
-        <select id="maxRooms">
-          <option value="1">1</option>
-          <option value="2">2</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>出牌时限（秒）</span>
-        <input id="turnSeconds" type="number" min="5" max="120">
-      </label>
-    </div>
-    <p class="muted small">每个游戏的「底分」单位不同：斗地主/跑得快按倍数与剩牌，炸金花是底注，
-      掼蛋按升级级数，麻将按番数，牛牛按牌型倍数。所以每种游戏单独设置四档。</p>
-    <div id="stakeGrid" class="stakes"></div>
-    <label class="check">
-      <input type="checkbox" id="robotsEnabled">
-      <span>人数不够时允许机器人加入</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" id="robotConfirm">
-      <span>机器人加入前必须所有真人玩家确认</span>
-    </label>
-  </section>
+    <!-- =================== 2. 网络管理 =================== -->
+    <section class="panel" id="panel-net">
+      <div class="panel-head"><h2>网络管理</h2></div>
 
-  <section class="card">
-    <h2>游戏开关</h2>
-    <div id="gameGrid" class="games"></div>
-    <button class="btn primary block" id="btnSave">保存配置</button>
-    <p class="hint" id="saveHint"></p>
-  </section>
+      <div class="card">
+        <h2>Wi-Fi 连接</h2>
+        <label class="field">
+          <span>SSID（2.4GHz）</span>
+          <input id="wifiSsid" maxlength="32" placeholder="家庭路由器名称">
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="wifiPassword" type="password" maxlength="64" placeholder="留空表示不修改">
+        </label>
+        <div class="row">
+          <button class="btn ghost" id="btnScan">扫描附近网络</button>
+        </div>
+        <ul class="scan" id="scanList"></ul>
+      </div>
 
-  <section class="card">
-    <h2>固件更新（OTA）</h2>
-    <p class="muted small">上传 <code>build/partybox.bin</code>。写入并校验成功后设备自动重启。</p>
-    <input type="file" id="otaFile" accept=".bin,application/octet-stream">
-    <div class="bar"><div class="fill" id="otaBar"></div></div>
-    <p class="hint" id="otaHint"></p>
-    <button class="btn primary block" id="btnOta" disabled>上传并更新</button>
-  </section>
+      <div class="card">
+        <h2>热点与空闲策略</h2>
+        <label class="field">
+          <span>热点模式</span>
+          <select id="apMode">
+            <option value="0">关闭（只连路由器）</option>
+            <option value="1">连不上路由器时开启（配网用）</option>
+            <option value="2">常开（手机直连本机打牌）</option>
+          </select>
+        </label>
+        <p class="muted small">只有<b>常开</b>模式才能看到并踢掉连着本机热点的设备：设备自己当热点时，
+          被踢的手机无法自行回连；只连路由器时，最多只能断开它的连接。</p>
+        <label class="field">
+          <span>配网热点名称</span>
+          <input id="apSsid" maxlength="32">
+        </label>
+        <div class="grid2">
+          <label class="field">
+            <span>热点最多接入设备数</span>
+            <input id="apMaxClients" type="number" min="1" max="10">
+          </label>
+          <label class="field">
+            <span>空闲多久自动断开（分钟）</span>
+            <input id="idleKickMinutes" type="number" min="0" max="60">
+          </label>
+        </div>
+        <p class="muted small">空闲判定：没入座的连接，只要这段时间内既没有访问游戏页、也没有
+          WebSocket 通讯就断开。<b>0 表示不自动断开</b>，只保留后台手动踢人。</p>
+        <p class="hint">修改后点右上角「保存配置」生效。</p>
+      </div>
+    </section>
 
-  <section class="card">
-    <h2>战绩管理</h2>
-    <p class="muted small">把一个玩家的战绩还原成默认值：该玩家会从排行榜和历史记录中消失，其他玩家的分数不受影响。</p>
-    <div class="row">
-      <label class="field grow">
-        <span>选择玩家</span>
-        <select id="recordPlayer"></select>
-      </label>
-      <button class="btn ghost" id="btnRecordRefresh">刷新列表</button>
-    </div>
-    <button class="btn danger block" id="btnClearPlayer">清空该玩家战绩</button>
-    <button class="btn danger block" id="btnClearAll">清空全部战绩</button>
-    <p class="hint" id="recordHint"></p>
-  </section>
+    <!-- =================== 3. 游戏配置 =================== -->
+    <section class="panel" id="panel-game">
+      <div class="panel-head"><h2>游戏配置</h2></div>
 
-  <section class="card">
-    <h2>危险操作</h2>
-    <p class="muted small">恢复出厂会清除 Wi-Fi 配置、牌桌设置与全部战绩记录。</p>
-    <button class="btn danger block" id="btnFactoryReset">恢复出厂并重启</button>
-  </section>
+      <div class="card">
+        <h2>牌桌默认值</h2>
+        <div class="grid2">
+          <label class="field">
+            <span>最大房间数</span>
+            <select id="maxRooms">
+              <option value="1">1</option>
+              <option value="2">2</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>出牌时限（秒）</span>
+            <input id="turnSeconds" type="number" min="5" max="120">
+          </label>
+        </div>
+        <p class="muted small">每个游戏的「底分」单位不同：斗地主/跑得快按倍数与剩牌，炸金花是底注，
+          掼蛋按升级级数，麻将按番数，牛牛按牌型倍数。所以每种游戏单独设置四档。</p>
+        <div id="stakeGrid" class="stakes"></div>
+        <label class="check">
+          <input type="checkbox" id="robotsEnabled">
+          <span>人数不够时允许机器人加入</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="robotConfirm">
+          <span>机器人加入前必须所有真人玩家确认</span>
+        </label>
+      </div>
 
-</main>
+      <div class="card">
+        <div class="card-head"><h2>游戏开关</h2></div>
+        <div id="gameGrid" class="games"></div>
+        <button class="btn primary block" id="btnSave">保存配置</button>
+        <p class="hint" id="saveHint"></p>
+      </div>
+    </section>
+
+    <!-- =================== 4. 房间概览 =================== -->
+    <section class="panel" id="panel-rooms">
+      <div class="panel-head">
+        <h2>房间概览</h2>
+        <span class="muted small" id="roomsBadgeAdmin"></span>
+      </div>
+      <div class="card">
+        <ul class="rooms" id="roomOverview"><li class="empty">读取中…</li></ul>
+        <!-- 需求 9.5：后端还没有强制结束牌局 / 调整座位的接口，
+             所以这里只读，不放任何点不动的按钮。 -->
+        <p class="muted small">这里只展示房间状态。强制结束牌局、调整座位等操作还没有对应的
+          服务端接口，因此不提供按钮。</p>
+      </div>
+    </section>
+
+    <!-- =================== 5. 在线设备 =================== -->
+    <section class="panel" id="panel-clients">
+      <div class="panel-head"><h2>在线设备</h2></div>
+      <div class="card" id="clientsCard">
+        <p class="muted small">连上本机热点、或正占着服务器连接的设备。只有「已入座」的玩家会被自动豁免；
+          其余长时间没有任何访问的设备会按下面的空闲时长自动断开，避免占满连接名额。</p>
+        <dl class="kv" id="clientsKv"><dt>读取中…</dt><dd></dd></dl>
+        <ul class="devices" id="deviceList"></ul>
+        <div class="row">
+          <button class="btn ghost" id="btnClientsRefresh">刷新</button>
+          <button class="btn ghost" id="btnReleaseIdle">立即清理空闲连接</button>
+        </div>
+        <p class="hint" id="clientsHint"></p>
+      </div>
+    </section>
+
+    <!-- =================== 6. 战绩管理 =================== -->
+    <section class="panel" id="panel-records">
+      <div class="panel-head"><h2>战绩管理</h2></div>
+      <div class="card">
+        <p class="muted small">把一个玩家的战绩还原成默认值：该玩家会从排行榜和历史记录中消失，其他玩家的分数不受影响。</p>
+        <div class="row">
+          <label class="field grow">
+            <span>选择玩家</span>
+            <select id="recordPlayer"></select>
+          </label>
+          <button class="btn ghost" id="btnRecordRefresh">刷新列表</button>
+        </div>
+        <button class="btn danger block" id="btnClearPlayer">清空该玩家战绩</button>
+        <button class="btn danger block" id="btnClearAll">清空全部战绩</button>
+        <p class="hint" id="recordHint"></p>
+      </div>
+    </section>
+
+    <!-- =================== 7. 固件更新 =================== -->
+    <section class="panel" id="panel-ota">
+      <div class="panel-head"><h2>固件更新（OTA）</h2></div>
+      <div class="card">
+        <p class="muted small">上传 <code>build/partybox.bin</code>。写入并校验成功后设备自动重启。</p>
+        <input type="file" id="otaFile" accept=".bin,application/octet-stream">
+        <div class="bar"><div class="fill" id="otaBar"></div></div>
+        <p class="hint" id="otaHint"></p>
+        <button class="btn primary block" id="btnOta" disabled>上传并更新</button>
+      </div>
+    </section>
+
+    <!-- =================== 8. 系统设置 =================== -->
+    <section class="panel" id="panel-system">
+      <div class="panel-head"><h2>系统设置</h2></div>
+
+      <div class="card">
+        <h2>管理令牌</h2>
+        <p class="muted small">设备未设置令牌时，同一局域网内任何人都能修改配置。建议设置一个令牌。</p>
+        <label class="field">
+          <span>X-Admin-Token</span>
+          <input id="adminToken" type="password" placeholder="留空表示不修改" autocomplete="off">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>设备操作</h2>
+        <p class="muted small">重启会中断正在进行的牌局；恢复出厂会清除 Wi-Fi 配置、牌桌设置与全部战绩记录。</p>
+        <div class="row">
+          <button class="btn danger" id="btnRestart">重启设备</button>
+          <button class="btn danger" id="btnFactoryReset">恢复出厂并重启</button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
 
 <div class="toast" id="toast" hidden></div>
 

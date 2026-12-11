@@ -1045,10 +1045,13 @@
    * same faces on every frame. */
   var MJ_FACE = {};
 
-  function tileEl(kind, small) {
+  /* `size` is false for a hand tile, true for the 28px discard, and 'micro'
+   * for the seat / meld strips where the face only has to stay recognisable. */
+  function tileEl(kind, size) {
     var t = tileInfo(kind);
     var el = document.createElement('div');
-    el.className = 'mtile' + (small ? ' small' : '') +
+    el.className = 'mtile' +
+                   (size === 'micro' ? ' micro' : (size ? ' small' : '')) +
                    (t.suitNo === 0 ? ' wan' : t.suitNo === 1 ? ' tiao' : ' tong');
     el.innerHTML = MJ_FACE[kind] || (MJ_FACE[kind] = mjFace(kind));
     return el;
@@ -1060,11 +1063,6 @@
   }
 
   function suitName(n) { return MJ_SUITS[n] || ('缺' + n); }
-
-  /* Keys must match pb_mj_meld_name() in components/partybox_core. */
-  function meldName(m) {
-    return { peng: '碰', gang: '杠' }[m && m.type] || '';
-  }
 
   function nameOf(players, seat) {
     var p = players[seat];
@@ -1236,14 +1234,21 @@
       }
 
       /* Mahjong melds are public information: show the peng / gang groups so
-       * the table knows what every seat has exposed. */
+       * the table knows what every seat has exposed. The group is drawn with
+       * real tiles, because "碰五万" in text forces a player to rebuild the
+       * board in their head while a stack of tiles reads at a glance. */
       if (v.game === 'mahjong' && v.melds && v.melds[seat] && v.melds[seat].length) {
         var mrow = document.createElement('div');
         mrow.className = 'melds';
         v.melds[seat].forEach(function (m) {
           var g = document.createElement('span');
-          g.className = 'meld';
-          g.textContent = meldName(m) + tileName(m.tile);
+          g.className = 'meld mj-meld' + (m.type === 'gang' ? ' gang' : '');
+          /* A gang shows all four tiles; a peng shows three. `count` is not in
+           * the view, but the meld type fixes it: 4 for 杠, 3 for 碰. */
+          var reps = (m.type === 'gang') ? 4 : 3;
+          for (var mi = 0; mi < reps; mi++) {
+            g.appendChild(tileEl(m.tile, 'micro'));
+          }
           mrow.appendChild(g);
         });
         d.appendChild(mrow);
@@ -1337,18 +1342,39 @@
     tp.innerHTML = '';
 
     if (v.game === 'mahjong') {
-      /* The discard pile is the table in Mahjong; show the last dozen tiles. */
+      /* 血战到底: once a seat hus the round goes on without it, so the felt has
+       * to say how many seats are still fighting -- otherwise a table with two
+       * winners on it reads as a frozen game. */
+      var live = 0;
+      for (var ls = 0; ls < v.seats; ls++) {
+        if (!(v.hu && v.hu[ls])) { live++; }
+      }
+      if (v.phase === 'playing' && v.seats && live < v.seats) {
+        var war = document.createElement('div');
+        war.className = 'table-info mj-war';
+        war.textContent = '血战 · 还 ' + live + ' 家';
+        tp.appendChild(war);
+      }
+
+      /* The discard pile is the table in Mahjong; keep the last dozen on the
+       * felt and mark the freshest one, which is the tile the table is
+       * answering right now. */
       var ds = (v.discards || []).slice(-12);
-      ds.forEach(function (d) {
-        var wrap = document.createElement('div');
-        wrap.className = 'pile';
-        wrap.appendChild(tileEl(d.tile, true));
-        var by = document.createElement('div');
-        by.className = 'who';
-        by.textContent = d.from === me ? '你' : nameOf(players, d.from);
-        wrap.appendChild(by);
-        tp.appendChild(wrap);
-      });
+      if (ds.length) {
+        var strip = document.createElement('div');
+        strip.className = 'mj-discards';
+        ds.forEach(function (d, di) {
+          var wrap = document.createElement('div');
+          wrap.className = 'pile' + (di === ds.length - 1 ? ' last' : '');
+          wrap.appendChild(tileEl(d.tile, true));
+          var by = document.createElement('div');
+          by.className = 'who';
+          by.textContent = d.from === me ? '你' : nameOf(players, d.from);
+          wrap.appendChild(by);
+          strip.appendChild(wrap);
+        });
+        tp.appendChild(strip);
+      }
       if (v.pending) {
         var note = document.createElement('div');
         note.className = 'table-info';
@@ -1464,6 +1490,31 @@
     }
   }
 
+  /* 我的副露：碰 / 杠 的明牌放在手牌上方一行。The server only reports the
+   * meld kind and the claimed tile, and a 碰 always exposes three tiles while
+   * a 杠 exposes four, so the group is reconstructed from that alone. */
+  function renderMyMelds(v, me) {
+    var box = $('myMelds');
+    if (!box) { return; }
+    var melds = (v.game === 'mahjong' && me >= 0 && v.melds) ? v.melds[me] : null;
+    if (!melds || !melds.length) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.textContent = '';
+    melds.forEach(function (m) {
+      var g = document.createElement('span');
+      g.className = 'meld mj-meld' + (m.type === 'gang' ? ' gang' : '');
+      var reps = (m.type === 'gang') ? 4 : 3;
+      for (var i = 0; i < reps; i++) {
+        g.appendChild(tileEl(m.tile, 'micro'));
+      }
+      box.appendChild(g);
+    });
+    box.hidden = false;
+  }
+
   function renderHand(v, me, players) {
     var hbox = $('hand');
     hbox.innerHTML = '';
@@ -1473,20 +1524,30 @@
       : hand.slice().sort(function (a, b) { return b - a; });
     S.handSorted = mine;
 
+    /* 定缺 marks the suit that must leave the hand first; the server refuses
+     * any other discard while such a tile is still held, so the tiles of that
+     * suit are dimmed to show what has to go. */
+    var que = (v.game === 'mahjong' && me >= 0 && v.dingque) ? v.dingque[me] : null;
+
     mine.forEach(function (id, idx) {
-      var el = v.game === 'mahjong' ? tileEl(id, false) : cardEl(id, false);
+      var el;
+      if (v.game === 'mahjong') {
+        el = tileEl(id, false);
+        if (que !== null && que !== undefined && Math.floor(id / 9) === que) {
+          el.classList.add('que');
+          el.title = '定缺 ' + suitName(que) + '，先打这张';
+        }
+      } else {
+        el = cardEl(id, false);
+      }
       if ((S.selIdx || []).indexOf(idx) >= 0) { el.classList.add('sel'); }
       el.onclick = function () { toggleIndex(idx, el); };
       hbox.appendChild(el);
     });
 
+    renderMyMelds(v, me);
+
     var hidden = v.game === 'zhajinhua' && !v.lookedAtHand;
-    var extra = '';
-    if (v.game === 'mahjong' && v.melds && me >= 0 && v.melds[me] && v.melds[me].length) {
-      extra = ' · ' + v.melds[me].map(function (m) {
-        return meldName(m) + tileName(m.tile);
-      }).join(' ');
-    }
     /* My own seat needs the same identity the opponents' plates carry, or a
      * landlord cannot tell at a glance whose side they are on. `seatRoles`
      * reports 队友 relative to me, which is meaningless about myself, so that
@@ -1504,7 +1565,7 @@
     var line = document.createElement('span');
     line.className = 'ms-text';
     line.textContent = (me >= 0 ? nameOf(players, me) : '') +
-      (hidden ? ' · 牌面未看' : ' · ' + mine.length + ' 张') + extra;
+      (hidden ? ' · 牌面未看' : ' · ' + mine.length + ' 张');
     status.appendChild(line);
 
     /* Cards are in the DOM now; measure the row and overlap only as much as the
@@ -1657,10 +1718,38 @@
     }
   }
 
+  /* 暗杠 / 补杠 candidates. `mj_self_gang` only accepts a self-gang right
+   * after a draw, and it wants the tile kind in `value` rather than a card
+   * list, so the two cases are derived from the hand counts: four of a kind
+   * is a 暗杠, a kind already 碰过 with one back in hand is a 补杠. */
+  function mjGangOptions(v, me) {
+    var out = [];
+    if (v.game !== 'mahjong' || me < 0) { return out; }
+    var counts = {};
+    (v.hand || []).forEach(function (id) { counts[id] = (counts[id] || 0) + 1; });
+    Object.keys(counts).forEach(function (k) {
+      if (counts[k] >= 4) { out.push({ tile: +k, concealed: true }); }
+    });
+    var melds = (v.melds && v.melds[me]) ? v.melds[me] : [];
+    melds.forEach(function (m) {
+      if (m.type === 'peng' && counts[m.tile] > 0) {
+        out.push({ tile: m.tile, concealed: false });
+      }
+    });
+    return out;
+  }
+
   function renderMahjongActions(v, me, players) {
     var canAct = !!v.yourTurn;
     if (v.phase === 'dingque') {
-      if (!canAct) { return; }
+      /* 定缺 is asked one seat at a time; a seat that is not being asked has
+       * nothing to press, so it gets the waiting caption instead of an empty
+       * bar that looks broken. */
+      if (!canAct) {
+        addAction('等 ' + nameOf(players, v.currentSeat) + ' 定缺…', 'ghost', true,
+                  function () {});
+        return;
+      }
       MJ_SUITS.forEach(function (suit, i) {
         addAction('定缺' + suit, 'ghost', false, function () {
           sendAction('dingque', { value: i });
@@ -1692,9 +1781,29 @@
     }
 
     addAction('胡', 'ghost', !canAct, function () { sendAction('hu'); });
+
+    /* 暗杠 / 补杠 are self-gangs: they are only legal right after a draw, and
+     * the engine wants the tile kind in `value`. Offering them from the hand
+     * counts keeps the bar honest -- the button exists only when the tiles for
+     * it are actually in hand. */
+    if (canAct) {
+      mjGangOptions(v, me).forEach(function (g) {
+        addAction((g.concealed ? '暗杠 ' : '补杠 ') + tileName(g.tile), 'ghost', false,
+                  function () { sendAction('gang', { value: g.tile }); });
+      });
+    }
+
     addAction('弃牌', 'primary', !canAct, function () {
       var ids = pickIds();
       if (ids.length !== 1) { toast('请选择一张要打出的牌'); return; }
+      /* 定缺 is compulsory, and the server rejects any other discard while a
+       * tile of the missing suit is still in hand. Say so here instead of
+       * letting the player learn it from an error frame. */
+      var que = v.dingque ? v.dingque[me] : null;
+      if (que !== null && que !== undefined && Math.floor(ids[0] / 9) !== que) {
+        var hasQue = (v.hand || []).some(function (id) { return Math.floor(id / 9) === que; });
+        if (hasQue) { toast('定缺 ' + suitName(que) + '，先打缺门牌'); return; }
+      }
       sendAction('discard', { cards: ids });
     });
   }
@@ -1793,6 +1902,72 @@
   }
 
   // --------------------------------------------------------------- result ----
+  /* 胡牌类型 slug -> 中文。Keys must match pb_mj_hu_name() in
+   * components/partybox_core; an unknown slug falls through to the raw value
+   * instead of inventing a name. */
+  function huName(t) {
+    return { ping: '平胡', duidui: '对对胡', qingyise: '清一色', qingdui: '清对',
+             qidui: '七对', longqidui: '龙七对', jingou: '金钩钓' }[t] || t;
+  }
+
+  /* 各游戏结算原因。Every entry here is read straight off the final game view
+   * the server pushed with the result frame -- nothing is inferred or faked.
+   * A game that reports no such field gets an empty list, and the line stays
+   * hidden rather than showing a guess. */
+  function resultDetail(v, players, me) {
+    if (!v) { return []; }
+    var out = [];
+    if (v.game === 'doudizhu') {
+      if (v.landlord !== null && v.landlord !== undefined) {
+        out.push('地主：' + (v.landlord === me ? '你' : nameOf(players, v.landlord)));
+      }
+      out.push('倍数 x' + v.multiplier);
+      if (v.bombs > 0) { out.push('炸弹 ' + v.bombs); }
+      if (v.shown && v.shown.some(function (s) { return s; })) {
+        var who = [];
+        for (var s = 0; s < v.shown.length; s++) {
+          if (v.shown[s]) { who.push(s === me ? '你' : nameOf(players, s)); }
+        }
+        out.push('明牌：' + who.join('、'));
+      }
+    } else if (v.game === 'paodekuai') {
+      if (v.cardsLeft && v.cardsLeft[me] !== undefined) {
+        out.push('你剩 ' + v.cardsLeft[me] + ' 张');
+      }
+    } else if (v.game === 'zhajinhua') {
+      if (v.pot) { out.push('底池 ' + v.pot); }
+      if (v.lastCompare) {
+        out.push(nameOf(players, v.lastCompare.winner) + ' 比赢 ' +
+                 nameOf(players, v.lastCompare.loser));
+      }
+      if (v.handType) { out.push('你的牌型：' + v.handType); }
+    } else if (v.game === 'guandan') {
+      if (v.level !== undefined && v.level !== null) { out.push('打 ' + levelLabel(v.level)); }
+      if (v.promoted) { out.push('升 ' + v.promoted + ' 级'); }
+      if (v.matchOver) { out.push('一组已过 A'); }
+      if (v.finishOrder && v.finishOrder.length) {
+        out.push('出完顺序：' + v.finishOrder.map(function (s, i) {
+          return (i + 1) + '. ' + (s === me ? '你' : nameOf(players, s));
+        }).join(' · '));
+      }
+    } else if (v.game === 'mahjong') {
+      (v.winners || []).forEach(function (w) {
+        out.push((w.seat === me ? '你' : nameOf(players, w.seat)) + ' ' +
+                 (w.zimo ? '自摸' : '胡') + ' ' + tileName(w.tile) + ' · ' +
+                 huName(w.type) + ' ' + w.fan + ' 番');
+      });
+      if (!out.length) { out.push('牌墙 ' + v.wall); }
+    } else if (v.game === 'niuniu') {
+      if (v.banker !== null && v.banker !== undefined) {
+        out.push('庄家：' + (v.banker === me ? '你' : nameOf(players, v.banker)));
+      }
+      (v.hands || []).forEach(function (h, s) {
+        if (h) { out.push(nameOf(players, s) + ' ' + h.type + ' x' + h.multiplier); }
+      });
+    }
+    return out;
+  }
+
   function onResult(msg) {
     var list = $('resultList');
     list.innerHTML = '';
@@ -1804,28 +1979,76 @@
     var top = players.slice().sort(function (a, b) {
       return ranked ? (a.place - b.place) : (a.seat - b.seat);
     });
+    var you = (S.room && S.room.you) ? S.room.you.seat : -1;
+    var mine = players[you];
+
     top.forEach(function (p) {
       var li = document.createElement('li');
-      if (p.place === 1) { li.className = 'win'; }
-      var l = document.createElement('span');
-      l.textContent = ranked ? (p.place + '. ' + p.name) : p.name;
+      var won = p.place === 1;
+      if (won) { li.className = 'win'; }
+      if (p.seat === you) { li.classList.add('me'); }
+
+      var left = document.createElement('span');
+      left.className = 'rl-name';
+      /* The place is a medal for the top three, the bare number after that:
+       * a long list of "4. 5. 6." reads as data, the podium as a result. */
+      if (ranked) {
+        var place = document.createElement('span');
+        place.className = 'rl-place' + (p.place <= 3 ? ' p' + p.place : '');
+        place.textContent = String(p.place);
+        left.appendChild(place);
+      }
+      var nm = document.createElement('span');
+      nm.className = 'rl-text';
+      nm.textContent = p.name + (p.seat === you ? '（你）' : '');
+      left.appendChild(nm);
+
       var d = document.createElement('span');
       d.className = 'delta ' + (p.delta >= 0 ? 'pos' : 'neg');
       d.textContent = (p.delta > 0 ? '+' : '') + p.delta + '（总分 ' + p.total + '）';
-      li.appendChild(l);
+      li.appendChild(left);
       li.appendChild(d);
       list.appendChild(li);
     });
-    var you = (S.room && S.room.you) ? S.room.you.seat : -1;
-    var mine = players[you];
-    $('resultTitle').textContent = mine ?
-      (!ranked ? '本局流局' : (mine.place === 1 ? '你赢了！' : '本局第 ' + mine.place + ' 名')) :
-      '本局结束';
+
+    /* 胜负态: three states, not two -- a Mahjong 流局 has no winner and calling
+     * it "你输了" would be wrong. */
+    var hero = $('resultHero');
+    var badge = $('resultBadge');
+    hero.className = 'result-hero';
+    if (!ranked) {
+      hero.classList.add('draw');
+      badge.textContent = '流局';
+      $('resultTitle').textContent = '本局流局';
+    } else if (!mine) {
+      hero.classList.add('draw');
+      badge.textContent = '结束';
+      $('resultTitle').textContent = '本局结束';
+    } else if (mine.place === 1) {
+      hero.classList.add('win');
+      badge.textContent = '胜';
+      $('resultTitle').textContent = '你赢了！';
+    } else {
+      hero.classList.add('lose');
+      badge.textContent = '第 ' + mine.place + ' 名';
+      $('resultTitle').textContent = '本局第 ' + mine.place + ' 名';
+    }
 
     /* Only the host can open the next hand, so do not offer the button to
      * everybody else: they get a "not the host" error from the server. */
     var isHost = !!(S.room && S.room.you && S.room.you.host);
     $('btnRematch').hidden = !isHost;
+
+    var view = S.view;
+    var detail = $('resultDetail');
+    var bits = resultDetail(view, players, you);
+    if (bits.length) {
+      detail.textContent = bits.join(' · ');
+      detail.hidden = false;
+    } else {
+      detail.textContent = '';
+      detail.hidden = true;
+    }
 
     /* 欢乐麻将 查花猪 / 查大叫: the final game view arrived with the settle
      * frame and still holds the verdicts. Spell them out under the title, or
@@ -1833,22 +2056,21 @@
     var note = $('resultNote');
     note.hidden = true;
     note.textContent = '';
-    var view = S.view;
     if (view && view.game === 'mahjong' && view.joyRules && view.phase === 'over') {
       var pigs = [];
       var noTing = [];
       for (var ms = 0; ms < view.seats; ms++) {
-        var nm = players[ms] ? players[ms].name : nameOf(players, ms);
-        if (view.flowerPig && view.flowerPig[ms]) { pigs.push(nm); }
+        var nm2 = players[ms] ? players[ms].name : nameOf(players, ms);
+        if (view.flowerPig && view.flowerPig[ms]) { pigs.push(nm2); }
         else if (!(view.hu && view.hu[ms]) && !(view.ready && view.ready[ms])) {
-          noTing.push(nm);
+          noTing.push(nm2);
         }
       }
-      var bits = [];
-      if (pigs.length) { bits.push('查花猪：' + pigs.join('、')); }
-      if (noTing.length) { bits.push('查大叫：' + noTing.join('、') + ' 未听'); }
-      if (bits.length) {
-        note.textContent = bits.join(' · ');
+      var notes = [];
+      if (pigs.length) { notes.push('查花猪：' + pigs.join('、')); }
+      if (noTing.length) { notes.push('查大叫：' + noTing.join('、') + ' 未听'); }
+      if (notes.length) {
+        note.textContent = notes.join(' · ');
         note.hidden = false;
       }
     }

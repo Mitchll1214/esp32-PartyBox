@@ -36,20 +36,121 @@
   }
 
   // ------------------------------------------------------------- status ----
+  /* Everything below is read straight off /api/status. The device reports no
+   * PSRAM figure, so no PSRAM tile exists: filling one with freeHeap would be
+   * inventing data (design doc 9.2). */
+  function fmtUptime(ms) {
+    var s = Math.floor(ms / 1000);
+    var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    if (d) { return d + ' 天 ' + h + ' 小时'; }
+    if (h) { return h + ' 小时 ' + m + ' 分'; }
+    if (m) { return m + ' 分 ' + (s % 60) + ' 秒'; }
+    return s + ' 秒';
+  }
+
+  function metricTile(label, value, sub, kind) {
+    var el = document.createElement('div');
+    el.className = 'metric' + (kind ? ' ' + kind : '');
+    var l = document.createElement('span');
+    l.className = 'm-label';
+    l.textContent = label;
+    var v = document.createElement('strong');
+    v.className = 'm-value';
+    v.textContent = value;
+    el.appendChild(l);
+    el.appendChild(v);
+    if (sub) {
+      var s = document.createElement('span');
+      s.className = 'm-sub';
+      s.textContent = sub;
+      el.appendChild(s);
+    }
+    return el;
+  }
+
+  function renderMetrics(st, roomCount, roomMax) {
+    var box = $('metrics');
+    if (!box) { return; }
+    box.innerHTML = '';
+    box.appendChild(metricTile('固件版本', st.device.version || '-',
+      st.device.partition ? '运行于 ' + st.device.partition : ''));
+    box.appendChild(metricTile('运行时长', fmtUptime(st.device.uptimeMs || 0),
+      st.device.ota && st.device.ota !== 'none' ? '上次 OTA ' + st.device.ota : ''));
+    box.appendChild(metricTile('空闲内存', Math.round((st.device.freeHeap || 0) / 1024) + ' KB'));
+    box.appendChild(metricTile('在线客户端', String(st.device.clients || 0), '个连接', 'accent'));
+    box.appendChild(metricTile('房间', roomCount + ' / ' + roomMax,
+      (st.lobby && st.lobby.records !== undefined) ? '战绩 ' + st.lobby.records + ' 条' : ''));
+    var wifi = st.wifi || {};
+    var wifiSub = wifi.ip || (wifi.apIp ? '热点 ' + wifi.apIp : '');
+    if (wifi.rssi) { wifiSub = (wifiSub ? wifiSub + ' · ' : '') + wifi.rssi + ' dBm'; }
+    box.appendChild(metricTile('Wi-Fi', wifi.state || '-', wifiSub,
+      wifi.state === 'connected' ? 'ok' : (wifi.state ? 'warn' : '')));
+  }
+
+  /* 房间概览 (design doc 9.5): read-only. The server has no endpoint for
+   * closing a room or moving a seat, so no action button is offered. */
+  function renderRooms(st) {
+    var ul = $('roomOverview');
+    if (!ul) { return; }
+    var rooms = st.roomList || [];
+    var badge = $('roomsBadgeAdmin');
+    if (badge) {
+      badge.textContent = rooms.length ? (rooms.length + ' 桌' + (st.lobby &&
+        st.lobby.roomsUsed !== undefined ? '（占用 ' + st.lobby.roomsUsed + '）' : '')) : '当前没有房间';
+    }
+    ul.innerHTML = '';
+    if (!rooms.length) {
+      ul.innerHTML = '<li class="empty">当前没有房间</li>';
+      return;
+    }
+    var STATE = { waiting: '等待中', playing: '游戏中', settled: '结算中', confirm_robots: '确认机器人' };
+    rooms.forEach(function (r) {
+      var li = document.createElement('li');
+      li.className = 'room-row ' + (r.state || '');
+      var main = document.createElement('div');
+      main.className = 'dev-main';
+      var title = document.createElement('div');
+      title.className = 'dev-name';
+      title.textContent = '#' + r.id + ' ' + (r.gameName || r.game || '');
+      var meta = document.createElement('div');
+      meta.className = 'dev-meta';
+      meta.textContent = '真人 ' + (r.humans || 0) + ' · 机器人 ' + (r.robots || 0) +
+                         ' · 已打 ' + (r.handsPlayed || 0) + ' 局 · 底分 ' + (r.stake || 0);
+      main.appendChild(title);
+      main.appendChild(meta);
+      var tag = document.createElement('span');
+      tag.className = 'tag ' + (r.state || '');
+      tag.textContent = STATE[r.state] || r.state || '未知';
+      li.appendChild(main);
+      li.appendChild(tag);
+      ul.appendChild(li);
+    });
+  }
+
   function refreshStatus() {
     api('/api/status').then(function (st) {
+      var roomMax = cfgCache ? cfgCache.table.max_rooms : '?';
+      renderMetrics(st, (st.roomList || []).length, roomMax);
+      renderRooms(st);
+      var t = $('dashTime');
+      if (t) {
+        var d = new Date();
+        t.textContent = '更新于 ' + d.toTimeString().slice(0, 8);
+      }
+
       var dl = $('statusKv');
       dl.innerHTML = '';
       var rows = [
         ['固件版本', st.device.version],
         ['运行分区', st.device.partition],
         ['上次 OTA', st.device.ota],
-        ['运行时长', Math.round(st.device.uptimeMs / 1000) + ' 秒'],
+        ['运行时长', fmtUptime(st.device.uptimeMs || 0)],
         ['空闲内存', Math.round(st.device.freeHeap / 1024) + ' KB'],
         ['在线客户端', st.device.clients],
         ['Wi-Fi', st.wifi.state + '  ' + (st.wifi.ip || '')],
+        ['热点地址', st.wifi.apIp],
         ['信号', st.wifi.rssi ? st.wifi.rssi + ' dBm' : '-'],
-        ['房间', (st.roomList || []).length + ' / ' + (cfgCache ? cfgCache.table.max_rooms : '?')]
+        ['房间', (st.roomList || []).length + ' / ' + roomMax]
       ];
       rows.forEach(function (r) {
         var dt = document.createElement('dt');
@@ -453,6 +554,41 @@
   function bind() {
     $('adminToken').value = '';
     $('btnSave').onclick = saveConfig;
+
+    /* The top bar repeats the save action so a config edit made in 网络管理
+     * does not force a scroll back down to 游戏配置. */
+    document.querySelectorAll('[data-save]').forEach(function (b) {
+      b.onclick = saveConfig;
+    });
+
+    /* 侧边栏高亮. The anchors jump by hash; observing which panel is nearest
+     * the top keeps the mark on the section the operator is actually reading. */
+    var items = Array.prototype.slice.call(document.querySelectorAll('#nav .nav-item'));
+    function markNav(id) {
+      items.forEach(function (a) {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + id);
+      });
+    }
+    if ('IntersectionObserver' in window) {
+      var seen = {};
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) { seen[en.target.id] = en.intersectionRatio; });
+        var best = '', ratio = 0;
+        Object.keys(seen).forEach(function (k) {
+          if (seen[k] > ratio) { ratio = seen[k]; best = k; }
+        });
+        if (best) { markNav(best); }
+      }, { rootMargin: '-20% 0px -60% 0px', threshold: [0, .25, .5, .75, 1] });
+      items.forEach(function (a) {
+        var el = document.getElementById(a.getAttribute('href').slice(1));
+        if (el) { io.observe(el); }
+      });
+    } else {
+      items.forEach(function (a) {
+        a.onclick = function () { markNav(a.getAttribute('href').slice(1)); };
+      });
+    }
+    if (items.length) { markNav(items[0].getAttribute('href').slice(1)); }
 
     $('btnStatusRefresh').onclick = refreshStatus;
     $('btnScan').onclick = scanWifi;

@@ -184,6 +184,8 @@
 
       <div class="me">
         <div class="my-status" id="myStatus"></div>
+        <!-- 副露区：麻将专项，碰 / 杠 的明牌放在手牌左侧，没副露时整行收起 -->
+        <div class="my-melds" id="myMelds" hidden></div>
         <div class="hand" id="hand"></div>
         <div class="actions" id="actions"></div>
       </div>
@@ -211,7 +213,13 @@
   <!-- 结算 -->
   <section class="screen" id="screen-result" hidden>
     <div class="card centered">
-      <h2 id="resultTitle">本局结束</h2>
+      <!-- 胜负态：赢 / 输 / 流局各一套配色，徽章给一眼可见的结果 -->
+      <div class="result-hero" id="resultHero">
+        <span class="result-badge" id="resultBadge">结束</span>
+        <h2 id="resultTitle">本局结束</h2>
+      </div>
+      <!-- 获胜原因：各游戏只展示服务端真实返回的字段 -->
+      <p class="result-detail" id="resultDetail" hidden></p>
       <p class="result-note" id="resultNote" hidden></p>
       <ul class="result-list" id="resultList"></ul>
       <button class="btn primary block" id="btnRematch">再来一局</button>

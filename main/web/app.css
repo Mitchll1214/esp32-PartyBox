@@ -1313,6 +1313,70 @@ input:focus, select:focus {
   border-color: var(--accent);
 }
 
+/* 副露 / 座位上的小牌：只保留能认出花色的信息，不再叠 --lift 之类的交互效果
+ * （这些牌不可点，抬起只会误导）。 */
+.mtile.micro {
+  width: 18px;
+  height: 26px;
+  border-radius: 3px;
+  border-bottom-width: 2px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), 0 1px 3px rgba(0, 0, 0, .34);
+  flex: 0 0 auto;
+  cursor: default;
+}
+.mtile.micro::before { inset: 1px 1px 2px; border-radius: 2px; box-shadow: none; }
+.mtile.micro .mface { padding: 0; }
+.mtile.micro:hover { transform: none; }
+
+/* 麻将副露：一组碰 / 杠读作一叠牌，组与组之间留一道缝。 */
+.mj-meld {
+  display: inline-flex;
+  gap: 1px;
+  align-items: flex-end;
+  padding: 2px 3px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, .16);
+  border: 1px solid rgba(var(--accent-rgb), .16);
+}
+.mj-meld.gang { background: rgba(var(--accent-rgb), .12); }
+
+/* 自己的副露排在手上方，靠右对齐到摸牌位。 */
+.my-melds {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 1px 4px 2px;
+}
+
+/* 定缺花色必须最先打掉：压暗并去掉抬起的交互，让「这张要出」一眼可见。 */
+.mtile.que { filter: saturate(.35) brightness(.82); }
+.mtile.que::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1.5px rgba(var(--red-rgb), .55);
+  pointer-events: none;
+}
+.mtile.que.sel { filter: none; }
+
+/* 弃牌区：最近十二张排成一条，最后一张（桌面正在应答的那张）描金。 */
+.mj-discards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 0;
+}
+.mj-discards .pile.last .mtile {
+  box-shadow: 0 0 0 1.5px var(--accent), 0 3px 8px rgba(0, 0, 0, .4);
+}
+.mj-war { color: var(--accent); letter-spacing: .04em; }
+
 .pile { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .pile .who { font-size: 10px; color: rgba(226, 244, 234, .62); }
 
@@ -1633,6 +1697,58 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
 
 /* ---------- result ---------- */
 
+/* 胜负态. onResult() sets one of win / lose / draw on #resultHero; the badge
+ * and the title then share that one accent, so the whole header reads as a
+ * verdict instead of a label. Colours resolve through tokens -- a theme swap
+ * (setGameTheme) restyles the verdict with the table. */
+.result-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-3);
+}
+.result-hero h2 { margin: 0; font-size: 22px; letter-spacing: .3px; }
+
+.result-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 62px;
+  padding: 5px 16px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: .5px;
+  border: 1px solid var(--line);
+  background: rgba(var(--panel-rgb), .9);
+  color: var(--muted);
+}
+.result-hero.win .result-badge {
+  border-color: var(--accent-2);
+  background: rgba(var(--green-rgb), .16);
+  color: var(--accent-2);
+}
+.result-hero.win h2 { color: var(--accent-2); }
+.result-hero.lose .result-badge {
+  border-color: var(--danger);
+  background: rgba(var(--red-rgb), .14);
+  color: var(--danger);
+}
+/* 流局 is neither a win nor a loss: it keeps the neutral ink on purpose, so a
+ * draw never gets painted as a defeat. */
+.result-hero.draw h2 { color: var(--text-dim); }
+
+/* 获胜原因: only fields the server actually sent, so the line stays hidden
+ * rather than guessing (see resultDetail()). */
+.result-detail {
+  margin: 0 0 var(--sp-2);
+  font-size: 13px;
+  color: var(--text-dim);
+  text-align: center;
+  line-height: 1.6;
+}
+
 .result-list { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 /* 欢乐麻将 查花猪 / 查大叫: one line under the title that explains why the
  * deltas are what they are. */
@@ -1650,6 +1766,49 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
 .result-list li.win { border: 1px solid var(--accent-2); }
 .result-list .delta.pos { color: var(--accent-2); }
 .result-list .delta.neg { color: var(--danger); }
+
+/* 名次牌. Only rendered when the server sent a real place (see onResult):
+ * the podium gets a filled coin, 4th and after a bare number in muted ink. */
+.result-list .rl-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.result-list .rl-place {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+  color: var(--muted);
+  background: rgba(var(--line-rgb), .5);
+}
+.result-list .rl-place.p1 {
+  color: var(--ink-gold);
+  background: var(--accent);
+}
+.result-list .rl-place.p2 {
+  color: var(--text);
+  background: rgba(var(--line-rgb), 1);
+  border: 1px solid var(--muted);
+}
+.result-list .rl-place.p3 {
+  color: var(--ink-gold);
+  background: rgba(var(--accent-rgb), .45);
+}
+.result-list .rl-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.result-list .delta { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+/* The seat you are sitting in, singled out -- the list is a scoreboard first
+ * and a ranking second. */
+.result-list li.me { background: rgba(var(--accent-rgb), .12); }
 
 /* ---------- history / toast ---------- */
 
