@@ -68,23 +68,83 @@
     return el;
   }
 
+  /* Rewrite a tile built by metricTile() in place. The label never changes, so
+   * only the value, the sub line and the state class are touched. */
+  function setTile(el, value, sub, kind) {
+    el.className = 'metric' + (kind ? ' ' + kind : '');
+    el.children[1].textContent = value;
+    var have = el.children[2];
+    if (sub) {
+      if (have) {
+        have.textContent = sub;
+      } else {
+        var s = document.createElement('span');
+        s.className = 'm-sub';
+        s.textContent = sub;
+        el.appendChild(s);
+      }
+    } else if (have) {
+      el.removeChild(have);
+    }
+  }
+
   function renderMetrics(st, roomCount, roomMax) {
     var box = $('metrics');
     if (!box) { return; }
-    box.innerHTML = '';
-    box.appendChild(metricTile('固件版本', st.device.version || '-',
-      st.device.partition ? '运行于 ' + st.device.partition : ''));
-    box.appendChild(metricTile('运行时长', fmtUptime(st.device.uptimeMs || 0),
-      st.device.ota && st.device.ota !== 'none' ? '上次 OTA ' + st.device.ota : ''));
-    box.appendChild(metricTile('空闲内存', Math.round((st.device.freeHeap || 0) / 1024) + ' KB'));
-    box.appendChild(metricTile('在线客户端', String(st.device.clients || 0), '个连接', 'accent'));
-    box.appendChild(metricTile('房间', roomCount + ' / ' + roomMax,
-      (st.lobby && st.lobby.records !== undefined) ? '战绩 ' + st.lobby.records + ' 条' : ''));
     var wifi = st.wifi || {};
     var wifiSub = wifi.ip || (wifi.apIp ? '热点 ' + wifi.apIp : '');
     if (wifi.rssi) { wifiSub = (wifiSub ? wifiSub + ' · ' : '') + wifi.rssi + ' dBm'; }
-    box.appendChild(metricTile('Wi-Fi', wifi.state || '-', wifiSub,
-      wifi.state === 'connected' ? 'ok' : (wifi.state ? 'warn' : '')));
+    /* Fixed order, so the tile at index i is always the same metric: the poll
+     * updates text in place instead of rebuilding the grid every 10 s. */
+    var tiles = [
+      ['固件版本', st.device.version || '-',
+        st.device.partition ? '运行于 ' + st.device.partition : '', ''],
+      ['运行时长', fmtUptime(st.device.uptimeMs || 0),
+        st.device.ota && st.device.ota !== 'none' ? '上次 OTA ' + st.device.ota : '', ''],
+      ['空闲内存', Math.round((st.device.freeHeap || 0) / 1024) + ' KB', '', ''],
+      ['在线客户端', String(st.device.clients || 0), '个连接', 'accent'],
+      ['房间', roomCount + ' / ' + roomMax,
+        (st.lobby && st.lobby.records !== undefined) ? '战绩 ' + st.lobby.records + ' 条' : '', ''],
+      ['Wi-Fi', wifi.state || '-', wifiSub,
+        wifi.state === 'connected' ? 'ok' : (wifi.state ? 'warn' : '')]
+    ];
+    tiles.forEach(function (t, i) {
+      var el = box.children[i];
+      if (!el || el.getAttribute('data-label') !== t[0]) {
+        var fresh = metricTile(t[0], t[1], t[2], t[3]);
+        fresh.setAttribute('data-label', t[0]);
+        if (el) { box.replaceChild(fresh, el); } else { box.appendChild(fresh); }
+      } else {
+        setTile(el, t[1], t[2], t[3]);
+      }
+    });
+    while (box.children.length > tiles.length) { box.removeChild(box.lastChild); }
+  }
+
+  /* Row reuse shared by the room and device lists. A poll that rebuilt the
+   * <li> elements would drop the row under the cursor and the focus of the
+   * button being pressed, which on the 5 s device poll can eat a real click.
+   * Rows are matched by data-key; only their text is rewritten. */
+  function syncRows(ul, items, keyOf, build, update) {
+    var byKey = {};
+    for (var i = 0; i < ul.children.length; i++) {
+      var k = ul.children[i].getAttribute('data-key');
+      if (k !== null) { byKey[k] = ul.children[i]; }
+    }
+    var live = [];
+    items.forEach(function (item, idx) {
+      var key = String(keyOf(item));
+      var li = byKey[key];
+      if (!li) { li = build(); }
+      li.setAttribute('data-key', key);
+      update(li, item);
+      if (ul.children[idx] !== li) { ul.insertBefore(li, ul.children[idx] || null); }
+      live.push(li);
+    });
+    for (var j = ul.children.length - 1; j >= 0; j--) {
+      var child = ul.children[j];
+      if (live.indexOf(child) < 0) { ul.removeChild(child); }
+    }
   }
 
   /* 房间概览 (design doc 9.5): read-only. The server has no endpoint for
@@ -98,37 +158,49 @@
       badge.textContent = rooms.length ? (rooms.length + ' 桌' + (st.lobby &&
         st.lobby.roomsUsed !== undefined ? '（占用 ' + st.lobby.roomsUsed + '）' : '')) : '当前没有房间';
     }
-    ul.innerHTML = '';
     if (!rooms.length) {
+      /* Same markup as the initial placeholder; only runs on the transition
+       * from "some rooms" to "none", so a rebuild here costs nothing. */
       ul.innerHTML = '<li class="empty">当前没有房间</li>';
       return;
     }
     var STATE = { waiting: '等待中', playing: '游戏中', settled: '结算中', confirm_robots: '确认机器人' };
-    rooms.forEach(function (r) {
-      var li = document.createElement('li');
-      li.className = 'room-row ' + (r.state || '');
-      var main = document.createElement('div');
-      main.className = 'dev-main';
-      var title = document.createElement('div');
-      title.className = 'dev-name';
-      title.textContent = '#' + r.id + ' ' + (r.gameName || r.game || '');
-      var meta = document.createElement('div');
-      meta.className = 'dev-meta';
-      meta.textContent = '真人 ' + (r.humans || 0) + ' · 机器人 ' + (r.robots || 0) +
-                         ' · 已打 ' + (r.handsPlayed || 0) + ' 局 · 底分 ' + (r.stake || 0);
-      main.appendChild(title);
-      main.appendChild(meta);
-      var tag = document.createElement('span');
-      tag.className = 'tag ' + (r.state || '');
-      tag.textContent = STATE[r.state] || r.state || '未知';
-      li.appendChild(main);
-      li.appendChild(tag);
-      ul.appendChild(li);
-    });
+    syncRows(ul, rooms, function (r) { return r.id; },
+      function () {
+        var li = document.createElement('li');
+        var main = document.createElement('div');
+        main.className = 'dev-main';
+        var title = document.createElement('div');
+        title.className = 'dev-name';
+        var meta = document.createElement('div');
+        meta.className = 'dev-meta';
+        main.appendChild(title);
+        main.appendChild(meta);
+        var tag = document.createElement('span');
+        tag.className = 'tag';
+        li.appendChild(main);
+        li.appendChild(tag);
+        return li;
+      },
+      function (li, r) {
+        li.className = 'room-row ' + (r.state || '');
+        li.children[0].children[0].textContent = '#' + r.id + ' ' + (r.gameName || r.game || '');
+        li.children[0].children[1].textContent =
+          '真人 ' + (r.humans || 0) + ' · 机器人 ' + (r.robots || 0) +
+          ' · 已打 ' + (r.handsPlayed || 0) + ' 局 · 底分 ' + (r.stake || 0);
+        li.children[1].className = 'tag ' + (r.state || '');
+        li.children[1].textContent = STATE[r.state] || r.state || '未知';
+      });
   }
 
   function refreshStatus() {
-    api('/api/status').then(function (st) {
+    /* One request in flight at a time. The device serves HTTP from a single
+     * task and a slow answer (OTA writing flash, a busy lobby) can easily
+     * outlast the poll interval; without this guard the page would stack
+     * requests, each one holding a connection slot the players need. */
+    if (refreshStatus.busy) { return Promise.resolve(); }
+    refreshStatus.busy = true;
+    return api('/api/status').then(function (st) {
       var roomMax = cfgCache ? cfgCache.table.max_rooms : '?';
       renderMetrics(st, (st.roomList || []).length, roomMax);
       renderRooms(st);
@@ -138,9 +210,7 @@
         t.textContent = '更新于 ' + d.toTimeString().slice(0, 8);
       }
 
-      var dl = $('statusKv');
-      dl.innerHTML = '';
-      var rows = [
+      syncKv($('statusKv'), [
         ['固件版本', st.device.version],
         ['运行分区', st.device.partition],
         ['上次 OTA', st.device.ota],
@@ -151,17 +221,10 @@
         ['热点地址', st.wifi.apIp],
         ['信号', st.wifi.rssi ? st.wifi.rssi + ' dBm' : '-'],
         ['房间', (st.roomList || []).length + ' / ' + roomMax]
-      ];
-      rows.forEach(function (r) {
-        var dt = document.createElement('dt');
-        dt.textContent = r[0];
-        var dd = document.createElement('dd');
-        dd.textContent = r[1] === undefined || r[1] === null ? '-' : String(r[1]);
-        dl.appendChild(dt);
-        dl.appendChild(dd);
-      });
+      ]);
       $('footVersion').textContent = '固件 ' + st.device.version;
-    }).catch(function (e) { toast('读取状态失败：' + e.message); });
+    }).catch(function (e) { toast('读取状态失败：' + e.message); })
+      .then(function () { refreshStatus.busy = false; });
   }
 
   // ------------------------------------------------------------- config ----
@@ -354,11 +417,32 @@
     return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
   }
 
+  /* Reuse the <dt>/<dd> pairs of a definition list. Both status and client
+   * tables have a fixed row count, so the structure is built once and only the
+   * values are rewritten on each poll. */
+  function syncKv(dl, rows) {
+    if (dl.children.length !== rows.length * 2) {
+      dl.innerHTML = '';
+      rows.forEach(function () {
+        dl.appendChild(document.createElement('dt'));
+        dl.appendChild(document.createElement('dd'));
+      });
+    }
+    rows.forEach(function (r, i) {
+      dl.children[i * 2].textContent = r[0];
+      dl.children[i * 2 + 1].textContent =
+        r[1] === undefined || r[1] === null ? '-' : String(r[1]);
+    });
+  }
+
   function refreshClients() {
-    api('/api/clients').then(function (data) {
+    /* Same one-at-a-time rule as refreshStatus(): /api/clients walks the
+     * connection table and can be slow on a busy device. */
+    if (refreshClients.busy) { return Promise.resolve(); }
+    refreshClients.busy = true;
+    return api('/api/clients').then(function (data) {
       var kv = $('clientsKv');
-      kv.innerHTML = '';
-      var rows = [
+      syncKv(kv, [
         ['连接占用', (data.live || 0) + ' / ' + (data.slots || 0) + '　（服务器 socket ' +
           (data.sockets || 0) + ' 个）'],
         ['已入座', data.seated || 0],
@@ -366,67 +450,63 @@
         ['热点状态', data.apActive ? '已开启' : '未开启（只连路由器，无法踢掉 WiFi）'],
         ['自动断开的空闲时长', data.idleMinutes ? data.idleMinutes + ' 分钟' : '已关闭（仅手动）'],
         ['拉黑中的设备', data.blocked || 0]
-      ];
-      rows.forEach(function (r) {
-        var dt = document.createElement('dt');
-        dt.textContent = r[0];
-        var dd = document.createElement('dd');
-        dd.textContent = String(r[1]);
-        kv.appendChild(dt);
-        kv.appendChild(dd);
-      });
+      ]);
 
       var ul = $('deviceList');
-      ul.innerHTML = '';
       var list = data.clients || [];
       if (!list.length) {
         ul.innerHTML = '<li class="empty">当前没有设备</li>';
         return;
       }
-      list.forEach(function (c) {
-        var li = document.createElement('li');
-        li.className = 'device ' + (c.state || 'wifi');
+      syncRows(ul, list, function (c) { return c.id !== undefined ? c.id : (c.mac || c.ip || ''); },
+        function () {
+          var li = document.createElement('li');
+          var main = document.createElement('div');
+          main.className = 'dev-main';
+          var who = document.createElement('div');
+          who.className = 'dev-name';
+          var meta = document.createElement('div');
+          meta.className = 'dev-meta';
+          main.appendChild(who);
+          main.appendChild(meta);
+          var side = document.createElement('div');
+          side.className = 'dev-side';
+          var tag = document.createElement('span');
+          tag.className = 'tag';
+          var idle = document.createElement('span');
+          idle.className = 'dev-idle';
+          var btn = document.createElement('button');
+          btn.className = 'btn danger small';
+          btn.textContent = '踢下线';
+          side.appendChild(tag);
+          side.appendChild(idle);
+          side.appendChild(btn);
+          li.appendChild(main);
+          li.appendChild(side);
+          return li;
+        },
+        function (li, c) {
+          li.className = 'device ' + (c.state || 'wifi');
+          li.children[0].children[0].textContent = c.name ? c.name : (c.ip || '未知设备');
+          var bits = [];
+          if (c.ip) { bits.push(c.ip); }
+          if (c.mac) { bits.push(c.mac); }
+          if (c.rssi) { bits.push(c.rssi + ' dBm'); }
+          li.children[0].children[1].textContent = bits.join(' · ');
 
-        var main = document.createElement('div');
-        main.className = 'dev-main';
-        var who = document.createElement('div');
-        who.className = 'dev-name';
-        who.textContent = c.name ? c.name : (c.ip || '未知设备');
-        var meta = document.createElement('div');
-        meta.className = 'dev-meta';
-        var bits = [];
-        if (c.ip) { bits.push(c.ip); }
-        if (c.mac) { bits.push(c.mac); }
-        if (c.rssi) { bits.push(c.rssi + ' dBm'); }
-        meta.textContent = bits.join(' · ');
-        main.appendChild(who);
-        main.appendChild(meta);
-
-        var side = document.createElement('div');
-        side.className = 'dev-side';
-        var tag = document.createElement('span');
-        tag.className = 'tag ' + (c.state || 'wifi');
-        tag.textContent = DEV_STATE[c.state] || c.state || '未知';
-        side.appendChild(tag);
-        var idle = document.createElement('span');
-        idle.className = 'dev-idle';
-        /* The clock only matters for a connection the policy may release; a
-         * seated player is exempt, so showing "空闲 40 分钟" next to them would
-         * only invite a mistaken kick. */
-        idle.textContent = c.seated ? '不受空闲限制' : '空闲 ' + fmtDuration(c.idleSec);
-        side.appendChild(idle);
-
-        var btn = document.createElement('button');
-        btn.className = 'btn danger small';
-        btn.textContent = '踢下线';
-        btn.onclick = function () { kickDevice(c); };
-        side.appendChild(btn);
-
-        li.appendChild(main);
-        li.appendChild(side);
-        ul.appendChild(li);
-      });
-    }).catch(function (e) { toast('读取在线设备失败：' + e.message); });
+          var side = li.children[1];
+          side.children[0].className = 'tag ' + (c.state || 'wifi');
+          side.children[0].textContent = DEV_STATE[c.state] || c.state || '未知';
+          /* The clock only matters for a connection the policy may release; a
+           * seated player is exempt, so showing "空闲 40 分钟" next to them would
+           * only invite a mistaken kick. */
+          side.children[1].textContent = c.seated ? '不受空闲限制' : '空闲 ' + fmtDuration(c.idleSec);
+          /* The button outlives the poll, so its handler must see the newest
+           * copy of the row: a stale one would kick with an obsolete id. */
+          side.children[2].onclick = function () { kickDevice(c); };
+        });
+    }).catch(function (e) { toast('读取在线设备失败：' + e.message); })
+      .then(function () { refreshClients.busy = false; });
   }
 
   function kickDevice(c) {
@@ -622,13 +702,42 @@
     };
   }
 
+  /* ---------- polling ----------
+   * The console polls the device, so it must not poll while the tab is in the
+   * background. The device answers one HTTP request at a time, and a forgotten
+   * admin tab on a phone would otherwise keep taking a connection slot away
+   * from the players. Coming back to the tab refreshes at once, then resumes
+   * the schedule, so nothing shown is stale by the time it is read. */
+  var statusTimer = null;
+  var clientsTimer = null;
+
+  function startPolling() {
+    stopPolling();
+    statusTimer = setInterval(refreshStatus, 10000);
+    /* The device table drives a destructive action, so it is polled a little
+     * faster than the status block: a stale "仅连着热点" row would let an admin
+     * kick a device that has since started playing. */
+    clientsTimer = setInterval(refreshClients, 5000);
+  }
+
+  function stopPolling() {
+    if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+    if (clientsTimer) { clearInterval(clientsTimer); clientsTimer = null; }
+  }
+
   bind();
   loadConfig();
   loadRecordNames();
-  setInterval(refreshStatus, 10000);
-  /* The device table drives a destructive action, so it is polled a little
-   * faster than the status block: a stale "仅连着热点" row would let an admin
-   * kick a device that has since started playing. */
   refreshClients();
-  setInterval(refreshClients, 5000);
+  if (document.visibilityState !== 'hidden') { startPolling(); }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') {
+      stopPolling();
+    } else {
+      refreshStatus();
+      refreshClients();
+      startPolling();
+    }
+  });
 })();

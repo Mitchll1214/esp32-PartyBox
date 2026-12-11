@@ -35,6 +35,11 @@
     lastPlayKey: '',   // the play currently on the felt, so a 炸弹 flashes once
   };
 
+  /* Last label the countdown banner painted. The banner ticks four times a
+   * second but its text only changes once a second, so this keeps the DOM
+   * write count down; it is cleared whenever the banner is hidden. */
+  var bannerKey = '';
+
   var $ = function (id) { return document.getElementById(id); };
 
   // ---------------------------------------------------------------- cards ----
@@ -875,19 +880,33 @@
   function renderTurnBanner() {
     var box = $('turnBanner');
     if (!box) { return; }
-    if (S.turnSeat < 0 || S.screen !== 'table') { box.hidden = true; return; }
+    if (S.turnSeat < 0 || S.screen !== 'table') {
+      if (!box.hidden) { box.hidden = true; }
+      /* Forget the label: the next time the banner appears it must repaint
+       * even if the seat and second happen to repeat a previous value. */
+      bannerKey = '';
+      return;
+    }
     var me = (S.room && S.room.you) ? S.room.you.seat : -1;
     var mine = S.turnSeat === me;
     var total = S.turnTotalMs > 0 ? S.turnTotalMs : 1;
     var left = Math.max(0, S.turnDeadline - Date.now());
     var secs = Math.ceil(left / 1000);
     box.hidden = false;
-    box.classList.toggle('mine', mine);
-    box.classList.toggle('hurry', left <= 5000);
-    $('turnText').textContent = mine
-      ? (left > 0 ? '轮到你了 · ' + secs + 's' : '轮到你了 · 即将托管')
-      : nameOf((S.room && S.room.players) || [], S.turnSeat) +
-        (left > 0 ? ' 思考中 · ' + secs + 's' : ' 即将托管');
+    /* This runs four times a second against a clock that only moves once, so
+     * the label is rewritten only when the second (or the urgency) changes.
+     * The bar's width does move every tick and is cheap to set. */
+    var key = (mine ? 'm' : 'o:' + S.turnSeat) + ':' + secs + ':' + (left > 0 ? 1 : 0) +
+              ':' + (left <= 5000 ? 1 : 0);
+    if (key !== bannerKey) {
+      bannerKey = key;
+      box.classList.toggle('mine', mine);
+      box.classList.toggle('hurry', left <= 5000);
+      $('turnText').textContent = mine
+        ? (left > 0 ? '轮到你了 · ' + secs + 's' : '轮到你了 · 即将托管')
+        : nameOf((S.room && S.room.players) || [], S.turnSeat) +
+          (left > 0 ? ' 思考中 · ' + secs + 's' : ' 即将托管');
+    }
     $('turnBar').style.width = (Math.min(100, left / total * 100)) + '%';
   }
 
@@ -1849,6 +1868,19 @@
     else { S.selIdx.push(idx); el.classList.add('sel'); }
   }
 
+  /* Repaint only the .sel marker on the hand that is already in the DOM.
+   * The hint walks through its suggestions by rewriting S.selIdx alone, and
+   * rebuilding the whole table for that would re-measure every card and
+   * throw away the opponent plates and felt for no visual change. */
+  function paintSelection() {
+    var hbox = $('hand');
+    if (!hbox) { return; }
+    var sel = S.selIdx || [];
+    for (var i = 0; i < hbox.children.length; i++) {
+      hbox.children[i].classList.toggle('sel', sel.indexOf(i) >= 0);
+    }
+  }
+
   /* Keys must match pb_combo_type_name() (Dou Dizhu / Pao De Kuai) and
    * pb_gd_combo_name() (Guandan) in components/partybox_core. */
   function comboName(t) {
@@ -1893,7 +1925,10 @@
         }
       }
     }
-    renderTable();
+    /* The hand is already on screen and the hint only changes which cards are
+     * picked, so repaint the selection in place instead of rebuilding the
+     * table (which would re-measure the row and repaint every plate). */
+    paintSelection();
     var label = '提示' + (plays.length > 1
       ? ' ' + (hintState.at + 1) + '/' + plays.length : '') +
       '：' + comboName(pick.type);
