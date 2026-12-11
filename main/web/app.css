@@ -1,18 +1,122 @@
 /* PartyBox web client - small enough to be embedded in flash, readable on a
- * phone held in one hand. Dark felt table, high contrast cards. */
+ * phone held in one hand.
+ *
+ * Design system
+ * -------------
+ * Everything visual resolves through the tokens below. Two rules keep the
+ * stylesheet honest and the image small:
+ *
+ *   1. Colour only appears in the token block and in the six game themes.
+ *      Component rules reference tokens, never literals.
+ *   2. The -rgb tokens exist so translucent tints can be written as
+ *      rgba(var(--accent-rgb), .2). That is CSS Color 3 syntax with a
+ *      variable substituted in, which is far wider supported than the
+ *      space-separated rgb(R G B / A) form, and older phone browsers in a
+ *      LAN are exactly the target.
+ */
 
 :root {
-  --bg: #0b1220;
-  --panel: #16233a;
-  --panel-2: #1e2f4d;
-  --line: #2b3f61;
-  --text: #e8eefb;
-  --muted: #93a4c2;
-  --accent: #f5a524;
-  --accent-2: #2fbf71;
-  --danger: #e5484d;
+  /* --- surfaces: darkest to lightest ------------------------------------ */
+  --bg: #0b1020;          /* page */
+  --bg-2: #111a2e;        /* secondary band / inset well */
+  --panel: #172238;       /* card */
+  --panel-2: #202e48;     /* raised control, hovered row */
+  --line: #2a3a58;        /* hairline border */
+
+  /* --- ink ------------------------------------------------------------- */
+  --text: #e9edf5;
+  --text-dim: #c2cbdc;
+  --muted: #929eb3;
+  /* Text printed *on* a gold or red fill: near-black warm ink, not pure black,
+   * so a primary button reads as foil-stamped rather than as a slab. */
+  --ink-gold: #241a06;
+  --ink-red: #2a0c10;
+
+  /* --- brand ------------------------------------------------------------ */
+  --accent: #d6b574;      /* champagne gold: the house colour */
+  --accent-2: #42c99a;    /* success green */
+  --danger: #f16c79;      /* warning red */
+  --blue: #6a8dff;        /* tech blue */
+  --purple: #9a7bff;
+
+  /* --- rgb triples, for rgba(var(--x-rgb), a) ------------------------- */
+  --bg-rgb: 11, 16, 32;
+  --bg-2-rgb: 17, 26, 46;
+  --panel-rgb: 23, 34, 56;
+  --line-rgb: 42, 58, 88;
+  --accent-rgb: 214, 181, 116;
+  --green-rgb: 66, 201, 154;
+  --red-rgb: 241, 108, 121;
+  --blue-rgb: 106, 141, 255;
+  --purple-rgb: 154, 123, 255;
+
+  /* --- geometry --------------------------------------------------------- */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 22px;
+  --r-pill: 999px;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 22px;
+  --sp-6: 28px;
+
+  /* --- depth ------------------------------------------------------------ */
+  --sh-1: 0 1px 2px rgba(0, 0, 0, .35);
+  --sh-2: 0 4px 14px rgba(0, 0, 0, .38);
+  --sh-3: 0 14px 34px rgba(0, 0, 0, .46);
+
+  /* --- motion ----------------------------------------------------------- */
+  --dur-fast: .12s;
+  --dur-med: .2s;
+  --ease: cubic-bezier(.4, 0, .2, 1);
+
+  /* --- type ------------------------------------------------------------- */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-face: Georgia, "Times New Roman", "Songti SC", serif;
+
+  /* --- card geometry (read by app.js's fitHand too) -------------------- */
   --card-w: 46px;
   --card-h: 66px;
+  /* How far a selected card rises out of the row. The hand's top padding is
+   * derived from it, so the two can never drift apart. */
+  --lift: 13px;
+}
+
+/* The accent is per game. Each theme only overrides the accent triple and the
+ * felt cloth; every functional colour (danger, success) stays put so a red
+ * button never means two different things on two different tables. Set from
+ * app.js's setGameTheme(), which writes the slug the server sent in
+ * hello.games[].id -- pb_game_slug() in config.c is the source of truth, so
+ * these attribute values must be exactly "doudizhu", "paodekuai", ... and not
+ * abbreviations. An unknown or absent value falls back to gold. */
+[data-game="doudizhu"] {
+  --accent: #d6b574; --accent-rgb: 214, 181, 116;
+  --felt-a: #1d3a6b; --felt-b: #0f2347;
+}
+[data-game="paodekuai"] {
+  --accent: #cfdba0; --accent-rgb: 207, 219, 160;
+  --felt-a: #1f5340; --felt-b: #0d2c22;
+}
+[data-game="zhajinhua"] {
+  --accent: #e3ab8e; --accent-rgb: 227, 171, 142;
+  --felt-a: #5a2430; --felt-b: #2b1018;
+}
+[data-game="guandan"] {
+  --accent: #b79cff; --accent-rgb: 183, 156, 255;
+  --felt-a: #3b2a6b; --felt-b: #1c1438;
+}
+[data-game="mahjong"] {
+  --accent: #8fe0b8; --accent-rgb: 143, 224, 184;
+  --felt-a: #1a6349; --felt-b: #0a3325;
+}
+[data-game="niuniu"] {
+  --accent: #dcae7a; --accent-rgb: 220, 174, 122;
+  --felt-a: #4a3520; --felt-b: #241a0e;
 }
 
 * { box-sizing: border-box; }
@@ -26,10 +130,12 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: radial-gradient(1200px 700px at 50% -10%, #1b3358 0%, var(--bg) 60%);
+  background:
+    radial-gradient(1100px 620px at 50% -12%, rgba(var(--blue-rgb), .12) 0%, transparent 62%),
+    radial-gradient(800px 500px at 88% 108%, rgba(var(--accent-rgb), .07) 0%, transparent 60%),
+    var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-               "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: var(--font);
   min-height: 100%;
   -webkit-text-size-adjust: 100%;
 }
@@ -41,17 +147,26 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .topbar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  background: rgba(11, 18, 32, .86);
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  /* A solid tint instead of backdrop-filter: the blur costs a composite pass
+   * on every scroll frame, and this bar is sticky for the whole session. */
+  background: rgba(var(--bg-rgb), .94);
   border-bottom: 1px solid var(--line);
+  box-shadow: var(--sh-1);
   position: sticky;
   top: 0;
   z-index: 10;
-  backdrop-filter: blur(6px);
 }
 
-.brand { font-weight: 700; letter-spacing: .5px; color: var(--accent); }
+.brand {
+  font-weight: 700;
+  letter-spacing: .6px;
+  color: var(--accent);
+  /* The house mark carries the brand colour, so the accent is set from the
+   * root theme even on screens with no game selected. */
+  text-shadow: 0 0 18px rgba(var(--accent-rgb), .28);
+}
 
 .conn { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 
@@ -59,28 +174,46 @@ body { padding-bottom: env(safe-area-inset-bottom); }
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--danger); display: inline-block;
 }
-.conn.online .dot { background: var(--accent-2); }
-.conn.connecting .dot { background: var(--accent); }
+.conn.online .dot {
+  background: var(--accent-2);
+  box-shadow: 0 0 0 3px rgba(var(--green-rgb), .18);
+}
+.conn.connecting .dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .18);
+}
 
-.who { margin-left: auto; font-size: 13px; color: var(--muted); }
+.who { margin-left: auto; font-size: 13px; color: var(--text-dim); }
 
 /* ---------- layout ---------- */
 
-#app { max-width: 720px; margin: 0 auto; padding: 14px; }
+#app { max-width: 760px; margin: 0 auto; padding: var(--sp-4); }
 
-.screen { display: flex; flex-direction: column; gap: 14px; }
+.screen { display: flex; flex-direction: column; gap: var(--sp-4); }
 
 .card {
-  background: var(--panel);
+  background: linear-gradient(168deg, rgba(var(--panel-rgb), 1) 0%, rgba(var(--bg-2-rgb), 1) 100%);
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 16px;
+  border-radius: var(--r-lg);
+  padding: var(--sp-4);
+  box-shadow: var(--sh-2);
 }
 
-.card.centered { text-align: center; padding: 28px 18px; }
+.card.centered { text-align: center; padding: var(--sp-6) var(--sp-4); }
 
-h1 { font-size: 26px; margin: 0 0 8px; }
-h2 { font-size: 17px; margin: 0 0 10px; }
+/* A card that heads a section: hairline gold rule instead of a border-top box,
+ * so six stacked sections on the lobby still read as one page. */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-3);
+}
+.card-head h2 { margin: 0; }
+
+h1 { font-size: 26px; margin: 0 0 var(--sp-2); letter-spacing: .2px; }
+h2 { font-size: 17px; margin: 0 0 10px; letter-spacing: .2px; }
 
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
@@ -90,44 +223,178 @@ h2 { font-size: 17px; margin: 0 0 10px; }
 .row.between { justify-content: space-between; align-items: center; }
 .grow { flex: 1 1 0; min-width: 0; }
 
+/* Empty state: a dashed well with one line of explanation. Used by the room
+ * list, the leaderboard and the history list so "nothing here" always looks
+ * the same instead of three different sentences in three different greys. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-5) var(--sp-3);
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
 /* ---------- controls ---------- */
 
 .btn {
   appearance: none;
   border: 1px solid var(--line);
-  background: var(--panel-2);
+  background: linear-gradient(180deg, var(--panel-2), rgba(var(--panel-rgb), 1));
   color: var(--text);
+  font-family: inherit;
   font-size: 15px;
   font-weight: 600;
   padding: 12px 18px;
-  border-radius: 11px;
+  border-radius: var(--r-md);
   cursor: pointer;
-  transition: transform .06s ease, background .15s ease, opacity .15s ease;
+  box-shadow: var(--sh-1);
+  transition: transform var(--dur-fast) var(--ease),
+              background var(--dur-med) var(--ease),
+              border-color var(--dur-med) var(--ease),
+              opacity var(--dur-fast) var(--ease);
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
-.btn:active { transform: scale(.97); }
-.btn:disabled { opacity: .4; cursor: not-allowed; }
-.btn.block { display: block; width: 100%; margin-top: 12px; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #1a1206; }
-.btn.ghost { background: transparent; }
-.btn.danger { background: var(--danger); border-color: var(--danger); }
+.btn:hover:not(:disabled) { border-color: rgba(var(--accent-rgb), .5); }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.btn:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.btn.block { display: block; width: 100%; margin-top: var(--sp-3); }
 
-.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.btn.primary {
+  background: linear-gradient(180deg, var(--accent), rgba(var(--accent-rgb), .82));
+  border-color: var(--accent);
+  color: var(--ink-gold);
+  box-shadow: 0 2px 10px rgba(var(--accent-rgb), .22), var(--sh-1);
+}
+.btn.primary:hover:not(:disabled) { border-color: var(--accent); filter: brightness(1.06); }
+.btn.ghost { background: transparent; box-shadow: none; }
+.btn.ghost:hover:not(:disabled) { background: rgba(var(--panel-rgb), .9); }
+.btn.danger {
+  background: linear-gradient(180deg, var(--danger), rgba(var(--red-rgb), .8));
+  border-color: var(--danger);
+  color: var(--ink-red);
+}
+.btn.sm { padding: 7px 12px; font-size: 13px; border-radius: var(--r-sm); }
+
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--sp-3); }
 .field > span { font-size: 13px; color: var(--muted); }
 
 input, select {
   width: 100%;
   padding: 12px;
+  font-family: inherit;
   font-size: 16px; /* 16px keeps iOS from zooming on focus */
   color: var(--text);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease);
+}
+input:focus, select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .16);
+}
+
+/* A badge is the one-line status chip used by seats, rooms and the result
+ * board. Colour variants are semantic, never decorative. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  outline: none;
+  color: var(--muted);
 }
-input:focus, select:focus { border-color: var(--accent); }
+.badge.gold { color: var(--accent); background: rgba(var(--accent-rgb), .14); border-color: rgba(var(--accent-rgb), .3); }
+.badge.green { color: var(--accent-2); background: rgba(var(--green-rgb), .14); border-color: rgba(var(--green-rgb), .3); }
+.badge.red { color: var(--danger); background: rgba(var(--red-rgb), .14); border-color: rgba(var(--red-rgb), .3); }
+.badge.blue { color: var(--blue); background: rgba(var(--blue-rgb), .14); border-color: rgba(var(--blue-rgb), .3); }
 
 /* ---------- lobby ---------- */
+
+/* The lobby is a game shelf, not a form. Six cards, each with its own icon,
+ * blurb and accent, laid out three across on a desktop, two on a tablet and
+ * one on a phone. The accent comes from the card's own [data-game] scope, so
+ * every card is tinted by its ruleset without a per-card rule here. */
+.game-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+@media (max-width: 900px) { .game-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .game-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.game-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background:
+    radial-gradient(120% 100% at 100% 0%, rgba(var(--accent-rgb), .12), transparent 62%),
+    rgba(var(--panel-rgb), 1);
+  overflow: hidden;
+  transition: border-color var(--dur-med) var(--ease),
+              transform var(--dur-med) var(--ease),
+              box-shadow var(--dur-med) var(--ease);
+}
+.game-card:hover {
+  border-color: rgba(var(--accent-rgb), .55);
+  transform: translateY(-2px);
+  box-shadow: var(--sh-2);
+}
+/* A card that cannot be played is dimmed rather than hidden: a player should
+ * see that the ruleset exists and is switched off, not wonder why the shelf
+ * has a gap. */
+.game-card.off { opacity: .42; }
+.game-card.off:hover { transform: none; box-shadow: none; }
+
+.game-card .gc-art {
+  display: block;
+  width: 40px;
+  height: 40px;
+  color: var(--accent);
+}
+.game-card .gc-art svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.game-card .gc-art .fill { fill: currentColor; stroke: none; }
+
+.game-card .gc-name { font-size: 15px; font-weight: 700; letter-spacing: .2px; }
+.game-card .gc-blurb {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  min-height: 36px;
+}
+.game-card .gc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: var(--sp-1);
+}
+.game-card .gc-go {
+  margin-top: var(--sp-2);
+  width: 100%;
+}
 
 .room-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 
@@ -137,9 +404,11 @@ input:focus, select:focus { border-color: var(--accent); }
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel-2);
+  border-radius: var(--r-md);
+  background: rgba(var(--panel-rgb), 1);
+  transition: border-color var(--dur-med) var(--ease);
 }
+.room-item:hover { border-color: rgba(var(--line-rgb), 1.6); }
 .room-item .info { flex: 1 1 auto; min-width: 0; }
 .room-item .title { font-weight: 600; }
 .room-item .sub { font-size: 12px; color: var(--muted); }
@@ -148,41 +417,146 @@ input:focus, select:focus { border-color: var(--accent); }
 .room-item .state {
   flex: 0 0 auto;
   white-space: nowrap;
-  font-size: 12px; padding: 4px 8px; border-radius: 999px;
-  background: #24395c; color: var(--muted);
+  font-size: 12px; padding: 4px 9px; border-radius: var(--r-pill);
+  background: rgba(var(--panel-rgb), 1); border: 1px solid var(--line); color: var(--muted);
 }
 .room-item > .btn { flex: 0 0 auto; white-space: nowrap; }
-.room-item .state.playing { background: rgba(47, 191, 113, .15); color: var(--accent-2); }
+.room-item .state.playing { background: rgba(var(--green-rgb), .14); border-color: rgba(var(--green-rgb), .3); color: var(--accent-2); }
+/* A table nobody can join stays in the list so players can see the neighbours
+ * are already playing, but it must not read as an invitation. */
+.room-item.busy { opacity: .62; }
+.room-item.busy:hover { border-color: var(--line); }
 
-.board { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
-.board li { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
-.board .name { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board .score { color: var(--accent); font-variant-numeric: tabular-nums; flex: 0 0 auto; white-space: nowrap; }
+.board { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; counter-reset: rank; }
+.board li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  font-size: 14px;
+  background: rgba(var(--panel-rgb), .6);
+}
+/* Rank is a quiet coin, not a bold ordinal: the score is the thing to read. */
+.board li::before {
+  counter-increment: rank;
+  content: counter(rank);
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  background: rgba(var(--bg-2-rgb), 1);
+  border: 1px solid var(--line);
+}
+.board li:nth-child(1)::before { color: var(--ink-gold); background: var(--accent); border-color: var(--accent); }
+.board li:nth-child(2)::before { color: var(--text); background: rgba(var(--line-rgb), 1); }
+.board li:nth-child(3)::before { color: var(--text); background: rgba(var(--line-rgb), 1); }
+.board .name { color: var(--text); min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board .score { color: var(--accent); font-variant-numeric: tabular-nums; flex: 0 0 auto; white-space: nowrap; font-size: 13px; }
+
+/* ---------- create flow ---------- */
+
+/* Three steps instead of one long form: pick the game, pick the table, confirm.
+ * The step bar is a thin progress strip; each step panel is swapped in place. */
+.steps {
+  display: flex;
+  gap: 6px;
+  margin-bottom: var(--sp-3);
+}
+.steps i {
+  flex: 1 1 0;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(var(--line-rgb), 1);
+  transition: background var(--dur-med) var(--ease);
+}
+.steps i.on { background: var(--accent); }
+
+.step-panel { display: flex; flex-direction: column; gap: var(--sp-2); }
+.step-panel .step-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+.step-panel .step-actions .btn { flex: 1 1 0; }
+
+/* The chosen-game summary on the confirm step. */
+.confirm-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(var(--line-rgb), .6);
+  font-size: 14px;
+}
+.confirm-row:last-child { border-bottom: 0; }
+.confirm-row span:first-child { color: var(--muted); }
+.confirm-row span:last-child { font-weight: 600; }
 
 /* ---------- room ---------- */
 
-.seats { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+/* Room number, large and tappable: the whole point of the waiting screen is
+ * getting the other people into this room. */
+.room-code {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.room-code .code {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.seats { list-style: none; margin: 0 0 var(--sp-3); padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+@media (max-width: 460px) { .seats { grid-template-columns: minmax(0, 1fr); } }
 
 .seat {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: var(--r-md);
+  background: rgba(var(--panel-rgb), 1);
+  transition: border-color var(--dur-med) var(--ease);
 }
-.seat.empty { opacity: .45; border-style: dashed; }
-.seat .n { width: 22px; color: var(--muted); font-size: 13px; }
-.seat .nm { flex: 1 1 auto; font-weight: 600; }
-.seat .tag { font-size: 11px; padding: 3px 7px; border-radius: 999px; background: #2b3f61; color: var(--muted); }
-.seat .tag.ready { background: rgba(47, 191, 113, .16); color: var(--accent-2); }
-.seat .tag.robot { background: rgba(245, 165, 36, .16); color: var(--accent); }
-.seat .tag.off { background: rgba(229, 72, 77, .16); color: var(--danger); }
+.seat.empty { opacity: .5; border-style: dashed; background: transparent; }
+.seat.me { border-color: rgba(var(--accent-rgb), .6); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), .25); }
+.seat .av {
+  flex: 0 0 auto;
+  width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 12px; font-weight: 700;
+  color: var(--text);
+  background: radial-gradient(circle at 35% 28%, rgba(var(--blue-rgb), .5), rgba(var(--panel-rgb), 1) 70%);
+  border: 1px solid rgba(var(--line-rgb), 1.2);
+}
+.seat.me .av {
+  background: radial-gradient(circle at 35% 28%, rgba(var(--accent-rgb), 1), rgba(var(--accent-rgb), .5) 100%);
+  color: var(--ink-gold);
+}
+.seat .nm { flex: 1 1 auto; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seat .tag {
+  font-size: 11px; padding: 3px 8px; border-radius: var(--r-pill);
+  background: rgba(var(--panel-rgb), 1); border: 1px solid var(--line); color: var(--muted);
+  white-space: nowrap; flex: 0 0 auto;
+}
+.seat .tag.ready { background: rgba(var(--green-rgb), .14); border-color: rgba(var(--green-rgb), .3); color: var(--accent-2); }
+.seat .tag.robot { background: rgba(var(--accent-rgb), .14); border-color: rgba(var(--accent-rgb), .3); color: var(--accent); }
+.seat .tag.off { background: rgba(var(--red-rgb), .14); border-color: rgba(var(--red-rgb), .3); color: var(--danger); }
+.seat .tag.host { background: rgba(var(--accent-rgb), .18); border-color: rgba(var(--accent-rgb), .45); color: var(--accent); font-weight: 700; }
 
 .robot-vote {
-  border: 1px dashed var(--accent);
-  border-radius: 12px;
-  padding: 12px;
-  margin-bottom: 12px;
+  border: 1px dashed rgba(var(--accent-rgb), .55);
+  border-radius: var(--r-md);
+  padding: var(--sp-3);
+  margin-bottom: var(--sp-3);
+  background: rgba(var(--accent-rgb), .06);
 }
 .robot-vote p { margin: 0 0 10px; font-size: 14px; }
 
@@ -214,16 +588,24 @@ input:focus, select:focus { border-color: var(--accent); }
 }
 
 .seat-rail { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* `row-reverse` because the circle sweeps right-to-left across the top: seat
+ * index 1 sits nearest the local player's right hand. */
 .rail-top {
   grid-area: top;
-  flex-direction: row;
+  flex-direction: row-reverse;
   justify-content: center;
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px;
 }
+/* Seats are appended clockwise from the local player, so the rails whose
+ * visual order runs against that flow reverse themselves here. The circle
+ * starts at the local player's right hand, sweeps over the top and comes back
+ * down the left, so: the right rail fills bottom-up (下家 lowest), the top
+ * rail runs right-to-left, and the left rail is already top-down. Portrait
+ * collapses every rail to a single row and resets these. */
 .rail-left { grid-area: left; justify-content: center; }
-.rail-right { grid-area: right; justify-content: center; }
+.rail-right { grid-area: right; justify-content: center; flex-direction: column-reverse; }
 
 /* ---------- felt ---------- */
 
@@ -243,17 +625,17 @@ input:focus, select:focus { border-color: var(--accent); }
   gap: 8px;
   overflow: hidden;
   background:
-    radial-gradient(120% 130% at 50% -18%, rgba(255, 255, 255, .16), transparent 58%),
-    radial-gradient(88% 76% at 50% 44%, #23875b 0%, #1a6c49 46%, #0f4d33 100%);
-  border: 1px solid rgba(255, 255, 255, .06);
+    radial-gradient(120% 130% at 50% -18%, rgba(255, 255, 255, .14), transparent 58%),
+    radial-gradient(88% 76% at 50% 44%, var(--felt-a, #1d3a6b) 0%, var(--felt-b, #0f2347) 100%);
+  border: 1px solid rgba(255, 255, 255, .07);
   box-shadow:
     /* wooden rail: warm outer rim, then a dark seam into the cloth */
-    0 0 0 5px #4a2f1c,
-    0 0 0 7px #6b4526,
-    0 0 0 8px rgba(255, 214, 150, .16),
+    0 0 0 5px #2a1d12,
+    0 0 0 7px #3f2b1a,
+    0 0 0 8px rgba(var(--accent-rgb), .22),
     inset 0 0 0 3px rgba(0, 0, 0, .30),
-    inset 0 20px 46px rgba(0, 0, 0, .30),
-    inset 0 -20px 42px rgba(0, 0, 0, .26),
+    inset 0 20px 46px rgba(0, 0, 0, .32),
+    inset 0 -20px 42px rgba(0, 0, 0, .28),
     0 16px 38px rgba(0, 0, 0, .5);
 }
 
@@ -273,8 +655,8 @@ input:focus, select:focus { border-color: var(--accent); }
   content: '';
   position: absolute;
   inset: 9px;
-  border-radius: 22px;
-  border: 1px solid rgba(255, 236, 196, .10);
+  border-radius: var(--r-xl);
+  border: 1px solid rgba(var(--accent-rgb), .10);
   box-shadow: 0 0 0 3px rgba(0, 0, 0, .07);
   pointer-events: none;
 }
@@ -333,6 +715,36 @@ input:focus, select:focus { border-color: var(--accent); }
   align-items: flex-end;
 }
 
+/* The trick on the felt. Cards live in their own row so the felt can flash the
+ * whole group on a 炸弹 without touching the seats or the hand. */
+.play-cards {
+  display: flex;
+  gap: 3px;
+  align-items: flex-end;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+/* A 炸弹 / 王炸 reads as the loudest thing that can happen in a hand, so it
+ * earns a gold rim and one short pulse. The pulse is a single animation, not a
+ * loop: it must not keep costing frames while the player thinks. */
+.play-cards.bomb .pcard {
+  box-shadow:
+    0 0 0 1px rgba(var(--accent-rgb), .9),
+    0 0 12px rgba(var(--accent-rgb), .45),
+    0 3px 8px rgba(0, 0, 0, .45);
+}
+.play-cards.bomb.flash { animation: bomb-land .5s var(--ease) 1; }
+@keyframes bomb-land {
+  0%   { transform: scale(.82); opacity: .3; }
+  55%  { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.bomb-note { color: var(--accent); font-weight: 700; }
+@media (prefers-reduced-motion: reduce) {
+  .play-cards.bomb.flash { animation: none; }
+}
+
 /* ---------- turn countdown ---------- */
 
 /* The server drops a turn after turn_seconds (+grace), so the bar has to be
@@ -348,35 +760,37 @@ input:focus, select:focus { border-color: var(--accent); }
   align-items: center;
   gap: 8px;
   padding: 3px 12px;
-  border-radius: 999px;
-  background: rgba(10, 32, 22, .55);
-  border: 1px solid rgba(255, 236, 196, .16);
-  color: #ffe6b4;
+  border-radius: var(--r-pill);
+  background: rgba(var(--bg-rgb), .62);
+  border: 1px solid rgba(var(--accent-rgb), .28);
+  color: var(--accent);
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .55);
-  transition: color .2s, border-color .2s;
+  transition: color var(--dur-med) var(--ease),
+              border-color var(--dur-med) var(--ease),
+              background var(--dur-med) var(--ease);
 }
 /* Mine is a call to action, so it gets the accent and a glow instead of the
  * neutral waiting tone. */
 .turn-banner.mine {
-  color: #1a1206;
+  color: var(--ink-gold);
   background: var(--accent);
-  border-color: #ffd88a;
-  box-shadow: 0 0 0 3px rgba(245, 165, 36, .22), 0 4px 14px rgba(0, 0, 0, .35);
+  border-color: rgba(var(--accent-rgb), 1);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .22), var(--sh-2);
   font-weight: 600;
 }
 .turn-banner.hurry {
   color: #ffd5d5;
-  background: rgba(120, 20, 24, .72);
-  border-color: rgba(255, 150, 150, .42);
+  background: rgba(var(--red-rgb), .3);
+  border-color: rgba(var(--red-rgb), .55);
 }
 .turn-banner.mine.hurry {
   color: #fff;
   background: var(--danger);
-  border-color: #ffb4b6;
-  box-shadow: 0 0 0 3px rgba(229, 72, 77, .26), 0 4px 14px rgba(0, 0, 0, .35);
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px rgba(var(--red-rgb), .26), var(--sh-2);
 }
 .tb-bar {
   display: block;
@@ -423,14 +837,14 @@ input:focus, select:focus { border-color: var(--accent); }
 /* Whose turn it is: a warm ring, a soft halo, and a slow pulse so the seat is
  * findable at a glance without hunting for a text cue. */
 .opponent.active {
-  border-color: rgba(245, 165, 36, .85);
+  border-color: rgba(var(--accent-rgb), .85);
   background:
-    linear-gradient(180deg, rgba(72, 58, 34, .96), rgba(30, 26, 20, .97));
+    linear-gradient(180deg, rgba(var(--panel-rgb), .98), rgba(var(--bg-2-rgb), .98));
   box-shadow:
     0 0 0 1px var(--accent),
-    0 0 22px rgba(245, 165, 36, .38),
+    0 0 22px rgba(var(--accent-rgb), .34),
     0 6px 18px rgba(0, 0, 0, .42),
-    inset 0 1px 0 rgba(255, 236, 190, .18);
+    inset 0 1px 0 rgba(var(--accent-rgb), .22);
   transform: translateY(-1px);
 }
 .opponent.active::after {
@@ -438,7 +852,7 @@ input:focus, select:focus { border-color: var(--accent); }
   position: absolute;
   inset: -3px;
   border-radius: 17px;
-  border: 1px solid rgba(245, 165, 36, .5);
+  border: 1px solid rgba(var(--accent-rgb), .5);
   animation: seat-pulse 2.2s ease-in-out infinite;
   pointer-events: none;
 }
@@ -453,6 +867,18 @@ input:focus, select:focus { border-color: var(--accent); }
 /* Folded / already-hu seats stay legible instead of turning to mush. */
 .opponent.out { opacity: .42; filter: grayscale(.65); }
 
+/* A seat whose owner lost the connection is still in the hand: it keeps its
+ * colour so the cards read as live, but the plate is dashed to say the player
+ * is not there to answer. */
+.opponent.offline {
+  border-color: rgba(var(--red-rgb), .5);
+  border-style: dashed;
+}
+.opponent.offline .avatar {
+  background: radial-gradient(circle at 35% 28%, rgba(var(--red-rgb), .5), rgba(var(--panel-rgb), 1) 70%);
+  border-color: rgba(var(--red-rgb), .45);
+}
+
 .op-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 
 /* Avatar: a coin-like disc with a bright inner bevel and a rim. */
@@ -465,24 +891,22 @@ input:focus, select:focus { border-color: var(--accent); }
   place-items: center;
   font-size: 13px;
   font-weight: 700;
-  color: #e9f2ff;
-  background: radial-gradient(circle at 35% 28%, #5b90cc, #2a4f7c 62%, #16304f 100%);
-  border: 1px solid rgba(255, 255, 255, .3);
+  color: var(--text);
+  background: radial-gradient(circle at 35% 28%, rgba(var(--blue-rgb), .55), rgba(var(--panel-rgb), 1) 62%, rgba(var(--bg-2-rgb), 1) 100%);
+  border: 1px solid rgba(var(--line-rgb), 1.2);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, .42),
-    inset 0 -2px 4px rgba(0, 0, 0, .3),
+    inset 0 1px 1px rgba(255, 255, 255, .18),
     0 1px 3px rgba(0, 0, 0, .4);
   text-shadow: 0 1px 1px rgba(0, 0, 0, .45);
 }
 .opponent.active .avatar {
-  background: radial-gradient(circle at 35% 28%, #ffd98a, #e0a02a 62%, #a86f0c 100%);
-  color: #2a1a02;
-  border-color: rgba(255, 240, 200, .85);
+  background: radial-gradient(circle at 35% 28%, rgba(var(--accent-rgb), 1), rgba(var(--accent-rgb), .72) 62%, rgba(var(--accent-rgb), .45) 100%);
+  color: var(--ink-gold);
+  border-color: rgba(var(--accent-rgb), .85);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, .6),
-    inset 0 -2px 4px rgba(120, 70, 0, .3),
-    0 0 10px rgba(245, 165, 36, .5);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, .35);
+    inset 0 1px 1px rgba(255, 255, 255, .4),
+    0 0 10px rgba(var(--accent-rgb), .45);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .3);
 }
 
 .op-meta { min-width: 0; }
@@ -503,16 +927,44 @@ input:focus, select:focus { border-color: var(--accent); }
 .opponent.active .cnt { color: rgba(255, 226, 176, .85); }
 
 .roles { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
-.opponent .role {
+/* Shared by the opponent plates and my own status line, so a landlord sees the
+ * same 地主 chip on their own seat as everybody else does. */
+.role {
   font-size: 10px;
   line-height: 1.5;
-  padding: 0 5px;
-  border-radius: 999px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
   color: var(--accent);
-  background: rgba(245, 165, 36, .14);
-  border: 1px solid rgba(245, 165, 36, .28);
+  background: rgba(var(--accent-rgb), .14);
+  border: 1px solid rgba(var(--accent-rgb), .3);
   white-space: nowrap;
 }
+/* Role variants carry meaning, so each gets its own hue instead of six
+ * identical gold chips: 地主 / 庄 is the strongest claim at the table, a
+ * 队友 is a fact worth spotting, 缺 / 掉线 are warnings, and the rest is
+ * neutral information. */
+.role.lord {
+  color: var(--ink-gold);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.role.farm {
+  color: var(--accent-2);
+  background: rgba(var(--green-rgb), .14);
+  border-color: rgba(var(--green-rgb), .3);
+}
+.role.mate {
+  color: var(--purple);
+  background: rgba(var(--purple-rgb), .16);
+  border-color: rgba(var(--purple-rgb), .34);
+}
+.role.warn {
+  color: var(--danger);
+  background: rgba(var(--red-rgb), .14);
+  border-color: rgba(var(--red-rgb), .32);
+}
+.role.info { color: var(--muted); background: rgba(var(--bg-2-rgb), 1); border-color: var(--line); }
 
 /* The face-down stack: how many cards a seat holds, at a glance. Each back is
  * nudged along --i so the pile fans instead of stacking dead straight. */
@@ -576,14 +1028,18 @@ input:focus, select:focus { border-color: var(--accent); }
 
 /* ---------- cards ---------- */
 
+/* The row clips horizontally so a wide hand can never push a horizontal
+ * scrollbar onto the page, but the top padding has to clear the full selected
+ * lift (--lift): `overflow-x: hidden` also clips the vertical axis, so a card
+ * that rises out of the padding would have its top edge sliced off. */
 .hand {
   display: flex;
   justify-content: center;
   align-items: flex-end;
   flex-wrap: nowrap;
   gap: 0;
-  padding: 8px 4px 2px;
-  min-height: calc(var(--card-h) + 16px);
+  padding: calc(var(--lift) + 5px) 4px 2px;
+  min-height: calc(var(--card-h) + var(--lift) + 8px);
   overflow: hidden;
 }
 
@@ -687,11 +1143,21 @@ input:focus, select:focus { border-color: var(--accent); }
 .pcard.red { color: #c2212b; }
 .pcard.red .pip .suit { color: #d02831; }
 
+/* Pointer feedback. Hover lifts a hair and press pushes it back down, both via
+ * transform so a 27-card row never triggers layout. `:not(.sel)` keeps the
+ * selected state authoritative -- a selected card stays up under the cursor. */
+@media (hover: hover) {
+  .pcard:hover:not(.sel),
+  .mtile:hover:not(.sel) { transform: translateY(-2px); }
+}
+.pcard:active:not(.sel),
+.mtile:active:not(.sel) { transform: translateY(1px); }
+
 .pcard.sel {
-  transform: translateY(-13px);
+  transform: translateY(calc(var(--lift) * -1));
   box-shadow:
     0 0 0 2px var(--accent),
-    0 0 0 4px rgba(245, 165, 36, .22),
+    0 0 0 4px rgba(var(--accent-rgb), .22),
     0 12px 20px rgba(0, 0, 0, .45);
   border-color: var(--accent);
   z-index: 2;
@@ -806,6 +1272,10 @@ input:focus, select:focus { border-color: var(--accent); }
   padding: 3px 2px 4px;
   box-sizing: border-box;
   overflow: visible;
+  /* Above the recessed ivory panel drawn by ::before, so the engraving reads
+   * as carved into the face instead of printed on the tile body. */
+  position: relative;
+  z-index: 1;
 }
 .mtile.small .mface { padding: 1px 0 2px; }
 .mtile .mn {
@@ -835,9 +1305,10 @@ input:focus, select:focus { border-color: var(--accent); }
               inset 0 1px 2px rgba(255, 255, 255, .9);
   pointer-events: none;
 }
-.mtile .mface { position: relative; z-index: 1; }
 .mtile.sel {
-  transform: translateY(-11px);
+  /* Same lift as a selected card: the hand reserves room for --lift, so the
+   * tile cannot be clipped and both card types rise by the same amount. */
+  transform: translateY(calc(var(--lift) * -1));
   box-shadow: 0 10px 18px rgba(0, 0, 0, .42), 0 0 0 2px var(--accent);
   border-color: var(--accent);
 }
@@ -895,8 +1366,14 @@ select.mini {
 }
 
 /* The status line sits between the cloth and the hand, so it needs to read as
- * a caption rather than as text printed on the felt edge. */
+ * a caption rather than as text printed on the felt edge. It also carries my
+ * own identity chips, which is why it is a row and not a plain string. */
 .my-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
   text-align: center;
   font-size: 12px;
   color: var(--muted);
@@ -904,6 +1381,7 @@ select.mini {
   line-height: 16px;
   letter-spacing: .02em;
 }
+.my-status .ms-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Zhajinhua offers up to seven controls (look / call / raise amount / raise /
  * fold / compare target / compare). On a phone they do not fit on one line, so
@@ -942,9 +1420,8 @@ select.mini {
   place-items: center;
   padding: 20px;
   background:
-    radial-gradient(120% 90% at 50% 0%, rgba(30, 60, 100, .9), transparent 70%),
-    rgba(6, 11, 20, .95);
-  backdrop-filter: blur(8px);
+    radial-gradient(120% 90% at 50% 0%, rgba(var(--blue-rgb), .22), transparent 70%),
+    rgba(var(--bg-rgb), .97);
 }
 .rotate-card { text-align: center; max-width: 330px; }
 .rotate-title { font-size: 18px; font-weight: 700; margin: 14px 0 6px; }
@@ -958,11 +1435,11 @@ select.mini {
   height: 94px;
   margin: 0 auto;
 }
-.rotate-icon .ri-body { fill: #1b2b45; stroke: var(--accent); stroke-width: 2.5; }
-.rotate-icon .ri-screen { fill: #0e1a2c; }
+.rotate-icon .ri-body { fill: var(--panel); stroke: var(--accent); stroke-width: 2.5; }
+.rotate-icon .ri-screen { fill: var(--bg); }
 .rotate-icon .ri-felt {
-  fill: rgba(47, 191, 113, .22);
-  stroke: rgba(47, 191, 113, .7);
+  fill: rgba(var(--green-rgb), .22);
+  stroke: rgba(var(--green-rgb), .7);
   stroke-width: 1.5;
 }
 .rotate-icon .ri-arrow {
@@ -1006,7 +1483,7 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
 /* A landscape phone is short, so the chrome around the felt gets thinner and
  * the cards shrink a notch to keep a full 27-card hand on one row. */
 @media (orientation: landscape) and (max-height: 480px) {
-  :root { --card-w: 42px; --card-h: 60px; }
+  :root { --card-w: 42px; --card-h: 60px; --lift: 11px; }
   .table-stage { gap: 4px 6px; padding: 6px; }
   .opponent { padding: 4px 7px 5px; border-radius: 11px; }
   .avatar { width: 22px; height: 22px; font-size: 11px; }
@@ -1015,7 +1492,9 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
   .backs { height: 18px; margin-top: 3px; }
   .backs .pcard.mini { width: 12px; height: 17px; }
   .my-status { min-height: 14px; }
-  .hand { padding: 4px 2px 1px; min-height: calc(var(--card-h) + 10px); }
+  /* Keep the top padding tied to --lift, or a selected card gets clipped here
+   * even though the base rule reserves room for it. */
+  .hand { padding: calc(var(--lift) + 2px) 2px 1px; min-height: calc(var(--card-h) + var(--lift) + 4px); }
   .actions .btn { padding: 7px 11px; font-size: 13px; min-width: 64px; }
 }
 
@@ -1174,8 +1653,14 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
 
 /* ---------- history / toast ---------- */
 
-.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.history li { padding: 10px 12px; border-radius: 10px; background: var(--panel-2); font-size: 13px; }
+.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.history li {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: rgba(var(--panel-rgb), 1);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
 .history .hd { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 4px; }
 
 .toast {
@@ -1183,17 +1668,25 @@ body.on-table .table-screen { height: 100%; min-height: 0; }
   left: 50%;
   bottom: calc(24px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  background: #0a0f19;
-  border: 1px solid var(--line);
+  background: rgba(var(--bg-2-rgb), .98);
+  border: 1px solid rgba(var(--accent-rgb), .35);
   color: var(--text);
   padding: 10px 16px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: 14px;
   max-width: 90vw;
   z-index: 50;
-  box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  box-shadow: var(--sh-3);
+  animation: toast-in var(--dur-med) var(--ease);
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
 }
 
 @media (max-width: 380px) {
-  :root { --card-w: 40px; --card-h: 58px; }
+  :root { --card-w: 40px; --card-h: 58px; --lift: 11px; }
 }

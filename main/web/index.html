@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f172a">
+<meta name="theme-color" content="#0b1020">
 <title>PartyBox 局域网棋牌</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -33,53 +33,109 @@
 
   <!-- 大厅 -->
   <section class="screen" id="screen-lobby" hidden>
-    <div class="card" id="cardRooms">
-      <div class="row between">
-        <h2>房间</h2>
-        <button class="btn ghost" id="btnRefreshRooms">刷新</button>
+    <!-- 六款游戏：卡片由 app.js 按 hello.games 的真实 enabled/implemented 渲染，
+         这一层只提供语义容器，不在 HTML 里写死游戏名单。 -->
+    <div class="card" id="cardGames">
+      <div class="card-head">
+        <h2>选一款开局</h2>
+        <span class="badge" id="gamesBadge"></span>
       </div>
-      <ul class="room-list" id="roomList"></ul>
-      <p class="muted small" id="lobbyEmpty" hidden>还没有房间，创建一桌吧。</p>
+      <div class="game-grid" id="gameGrid"></div>
+      <p class="empty" id="gamesEmpty" hidden>管理员已关闭全部游戏。</p>
     </div>
 
+    <!-- 开新桌：三步流程。游戏在第一步由上面的卡片选中，第二步只调人数与底分，
+         两个下拉的取值范围都来自服务端下发的 minSeats/maxSeats/stakes。 -->
     <div class="card" id="cardCreate">
-      <h2>开新桌</h2>
-      <div class="row">
-        <label class="field grow">
+      <div class="card-head">
+        <h2>开新桌</h2>
+        <span class="badge" id="createGame"></span>
+      </div>
+      <div class="steps" id="createSteps">
+        <i class="on"></i><i></i><i></i>
+      </div>
+
+      <div class="step-panel" id="stepPick">
+        <p class="muted small" id="stepPickHint">在上面的卡片里点「开桌」，或者在这里直接选择。</p>
+        <label class="field">
           <span>游戏</span>
           <select id="gameSelect"></select>
         </label>
+        <div class="step-actions">
+          <button class="btn primary" id="btnStepPick">下一步</button>
+        </div>
       </div>
-      <div class="row">
-        <label class="field grow">
-          <span>人数</span>
-          <select id="seatSelect"></select>
-        </label>
-        <label class="field grow">
-          <span>底分</span>
-          <select id="stakeSelect"></select>
-        </label>
+
+      <div class="step-panel" id="stepTable" hidden>
+        <div class="row">
+          <label class="field grow">
+            <span>人数</span>
+            <select id="seatSelect"></select>
+          </label>
+          <label class="field grow">
+            <span>底分</span>
+            <select id="stakeSelect"></select>
+          </label>
+        </div>
+        <div class="step-actions">
+          <button class="btn ghost" id="btnStepBack">上一步</button>
+          <button class="btn primary" id="btnStepTable">下一步</button>
+        </div>
       </div>
-      <button class="btn primary block" id="btnCreate">创建房间</button>
+
+      <div class="step-panel" id="stepConfirm" hidden>
+        <div class="confirm-row"><span>游戏</span><span id="cfGame"></span></div>
+        <div class="confirm-row"><span>人数</span><span id="cfSeats"></span></div>
+        <div class="confirm-row"><span>底分</span><span id="cfStake"></span></div>
+        <div class="step-actions">
+          <button class="btn ghost" id="btnStepConfirmBack">上一步</button>
+          <button class="btn primary" id="btnCreate">创建房间</button>
+        </div>
+      </div>
     </div>
 
+    <!-- 房间列表 -->
+    <div class="card" id="cardRooms">
+      <div class="card-head">
+        <h2>正在进行的桌子</h2>
+        <div class="row">
+          <span class="badge" id="roomsBadge"></span>
+          <button class="btn ghost sm" id="btnRefreshRooms">刷新</button>
+        </div>
+      </div>
+      <ul class="room-list" id="roomList"></ul>
+      <p class="empty" id="lobbyEmpty" hidden>还没有房间，先开一桌吧。</p>
+    </div>
+
+    <!-- 排行榜 + 战绩 -->
     <div class="card" id="cardBoard">
-      <div class="row between">
+      <div class="card-head">
         <h2>排行榜</h2>
-        <button class="btn ghost" id="btnHistory">战绩</button>
+        <button class="btn ghost sm" id="btnHistory">战绩</button>
       </div>
       <ol class="board" id="leaderboard"></ol>
+      <p class="empty" id="boardEmpty" hidden>还没有战绩，打完一局就会出现在这里。</p>
     </div>
   </section>
 
-  <!-- 房间 -->
+  <!-- 房间（等待 / 准备） -->
   <section class="screen" id="screen-room" hidden>
     <div class="card">
-      <div class="row between">
-        <h2 id="roomTitle">房间</h2>
-        <button class="btn ghost" id="btnLeaveRoom">离开</button>
+      <div class="card-head">
+        <div>
+          <h2 id="roomTitle">房间</h2>
+          <p class="muted small" id="roomMeta"></p>
+        </div>
+        <button class="btn ghost sm" id="btnLeaveRoom">离开</button>
       </div>
-      <p class="muted small" id="roomMeta"></p>
+
+      <!-- 房间号是这一屏的核心：把身边的人拉进来靠它。 -->
+      <div class="room-code">
+        <span class="muted small">房间号</span>
+        <span class="code" id="roomCode">—</span>
+        <button class="btn ghost sm" id="btnCopyRoom">复制</button>
+      </div>
+
       <ul class="seats" id="seatList"></ul>
 
       <div class="robot-vote" id="robotVote" hidden>

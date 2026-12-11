@@ -32,6 +32,7 @@
     turnSeat: -1,      // seat the server is waiting on, -1 when nobody
     turnDeadline: 0,   // local Date.now() at which that turn is dropped
     turnTotalMs: 0,    // the whole turn budget, for the bar's full width
+    lastPlayKey: '',   // the play currently on the felt, so a 炸弹 flashes once
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -60,17 +61,28 @@
              key: SUIT_KEY[s], red: (s === 1 || s === 3), joker: false };
   }
 
+  /* Suit marks are built once per (suit, size) pair and cloned after that. A
+   * 27-card Guandan hand draws 54 of these, and a discard pile adds more, so
+   * rebuilding the same two-element SVG every time is the single cheapest
+   * saving in the renderer. The template is never attached to the document. */
+  var SUIT_TPL = {};
+
   function suitIcon(key, cls) {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('class', 'suit ' + (cls || ''));
-    svg.setAttribute('aria-hidden', 'true');
-    var p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', SUIT_PATH[key]);
-    p.setAttribute('fill', 'currentColor');
-    svg.appendChild(p);
-    return svg;
+    var tplKey = key + '|' + (cls || '');
+    var tpl = SUIT_TPL[tplKey];
+    if (!tpl) {
+      var ns = 'http://www.w3.org/2000/svg';
+      tpl = document.createElementNS(ns, 'svg');
+      tpl.setAttribute('viewBox', '0 0 24 24');
+      tpl.setAttribute('class', 'suit ' + (cls || ''));
+      tpl.setAttribute('aria-hidden', 'true');
+      var p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', SUIT_PATH[key]);
+      p.setAttribute('fill', 'currentColor');
+      tpl.appendChild(p);
+      SUIT_TPL[tplKey] = tpl;
+    }
+    return tpl.cloneNode(true);
   }
 
   /* One card face: top-left rank+suit, a centred suit, and an inverted
@@ -246,6 +258,214 @@
   }
 
   // ---------------------------------------------------------------- lobby ----
+  /* The shelf. One card per ruleset, but the *list* comes from hello.games:
+   * a ruleset the firmware does not implement never gets a card, and a
+   * disabled one is dimmed rather than hidden so the shelf does not look
+   * broken. Artwork and blurb are keyed by pb_game_slug(); anything unknown
+   * falls back to a plain card. */
+  var GAME_ART = {
+    doudizhu: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="6.5" y="10" width="15" height="22" rx="3" transform="rotate(-12 14 21)"/>' +
+      '<rect x="18" y="8.5" width="15.5" height="23" rx="3"/>' +
+      '<circle class="fill" cx="25.8" cy="20" r="2.6"/></svg>',
+    paodekuai: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="7" y="7.5" width="17" height="25" rx="3"/>' +
+      '<path d="M28 13h6M28 20h9M28 27h6"/></svg>',
+    zhajinhua: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="16.5" y="12" width="12" height="18" rx="2.5" transform="rotate(22 22.5 21)"/>' +
+      '<rect x="11.5" y="12" width="12" height="18" rx="2.5" transform="rotate(-22 17.5 21)"/>' +
+      '<rect x="14" y="9" width="12.5" height="20" rx="2.5"/></svg>',
+    guandan: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="5" y="13" width="10" height="16" rx="2"/>' +
+      '<rect x="10" y="10.5" width="10" height="16" rx="2"/>' +
+      '<rect x="20" y="10.5" width="10" height="16" rx="2"/>' +
+      '<rect x="25" y="13" width="10" height="16" rx="2"/></svg>',
+    mahjong: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="10" y="5.5" width="20" height="29" rx="4"/>' +
+      '<circle class="fill" cx="16.5" cy="13" r="2"/>' +
+      '<circle class="fill" cx="23.5" cy="13" r="2"/>' +
+      '<circle class="fill" cx="16.5" cy="20" r="2"/>' +
+      '<circle class="fill" cx="23.5" cy="20" r="2"/>' +
+      '<circle class="fill" cx="20" cy="27" r="2"/></svg>',
+    niuniu: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<path d="M13 18c0-4.5-1-7-3-8.5 3 .3 5.5 2 6.8 4.6"/>' +
+      '<path d="M27 18c0-4.5 1-7 3-8.5-3 .3-5.5 2-6.8 4.6"/>' +
+      '<path d="M11 19.5c0-3 4-5 9-5s9 2 9 5v4.5c0 4-4 6.5-9 6.5s-9-2.5-9-6.5z"/>' +
+      '<circle class="fill" cx="16.5" cy="22" r="1.4"/>' +
+      '<circle class="fill" cx="23.5" cy="22" r="1.4"/></svg>',
+    _default: '<svg viewBox="0 0 40 40" role="presentation">' +
+      '<rect x="10" y="7" width="20" height="26" rx="3"/></svg>',
+  };
+
+  /* One line each, describing only what the ruleset actually does. Anything
+   * longer is a lie on a 390px screen. */
+  var GAME_BLURB = {
+    doudizhu: '三人一桌，叫分抢地主，炸弹翻倍。',
+    paodekuai: '三人或四人，先把手牌走完为胜。',
+    zhajinhua: '三张牌定胜负，看牌、跟注、弃牌。',
+    guandan: '双副牌四人组队，级牌升级。',
+    mahjong: '四川血战到底，定缺、碰、杠、胡。',
+    niuniu: '五张牌凑牛，庄闲比牌结算。',
+  };
+
+  /* The accent triple and the felt cloth are scoped to [data-game] in app.css.
+   * Writing the slug on <body> lets every rule in the table screen pick up the
+   * current ruleset's colour without a per-game class anywhere. */
+  function setGameTheme(slug) {
+    if (slug) { document.body.setAttribute('data-game', slug); }
+    else { document.body.removeAttribute('data-game'); }
+  }
+
+  function seatRangeLabel(g) {
+    if (!g.minSeats) { return ''; }
+    return (g.minSeats === g.maxSeats)
+      ? g.minSeats + ' 人'
+      : g.minSeats + '–' + g.maxSeats + ' 人';
+  }
+
+  function renderGameCards() {
+    var grid = $('gameGrid');
+    if (!grid) { return; }
+    grid.innerHTML = '';
+    var playable = 0;
+
+    S.games.forEach(function (g) {
+      var on = !!(g.enabled && g.implemented);
+      if (on) { playable++; }
+
+      var card = document.createElement('div');
+      card.className = 'game-card' + (on ? '' : ' off');
+      card.setAttribute('data-game', g.id);
+
+      var art = document.createElement('div');
+      art.className = 'gc-art';
+      art.innerHTML = GAME_ART[g.id] || GAME_ART._default;
+
+      var name = document.createElement('div');
+      name.className = 'gc-name';
+      name.textContent = g.name;
+
+      var blurb = document.createElement('div');
+      blurb.className = 'gc-blurb';
+      blurb.textContent = GAME_BLURB[g.id] || '';
+
+      var meta = document.createElement('div');
+      meta.className = 'gc-meta';
+      var kinds = [];
+      var seats = seatRangeLabel(g);
+      if (seats) { kinds.push([seats, '']); }
+      if (g.stakes && g.stakes.length) {
+        kinds.push(['底分 ' + g.stakes.join('/'), '']);
+      }
+      kinds.push([(g.id === 'mahjong') ? '麻将' : '扑克', '']);
+      kinds.forEach(function (kv) {
+        var b = document.createElement('span');
+        b.className = 'badge' + (kv[1] ? ' ' + kv[1] : '');
+        b.textContent = kv[0];
+        meta.appendChild(b);
+      });
+      /* Filled in by updateRoomCounts() on every lobby frame. */
+      var rooms = document.createElement('span');
+      rooms.className = 'badge gc-rooms';
+      rooms.textContent = '空闲';
+      meta.appendChild(rooms);
+
+      var go = document.createElement('button');
+      go.className = 'btn primary sm gc-go';
+      go.textContent = on ? '开桌' : (g.enabled ? '暂未开放' : '已关闭');
+      go.disabled = !on;
+      go.onclick = function () { pickGame(g.id); };
+
+      card.appendChild(art);
+      card.appendChild(name);
+      card.appendChild(blurb);
+      card.appendChild(meta);
+      card.appendChild(go);
+      grid.appendChild(card);
+    });
+
+    var badge = $('gamesBadge');
+    if (badge) {
+      badge.className = 'badge' + (playable ? ' green' : '');
+      badge.textContent = playable + ' / ' + S.games.length + ' 可玩';
+    }
+    var empty = $('gamesEmpty');
+    if (empty) { empty.hidden = playable > 0; }
+  }
+
+  /* How many tables of each ruleset are open right now. The lobby frame is the
+   * only source for this, so it is refreshed from there and nowhere else. */
+  function updateRoomCounts(rooms) {
+    var counts = {};
+    (rooms || []).forEach(function (r) {
+      if (r.state === 'empty') { return; }
+      counts[r.game] = (counts[r.game] || 0) + 1;
+    });
+    var cards = $('gameGrid') ? $('gameGrid').children : [];
+    for (var i = 0; i < cards.length; i++) {
+      var b = cards[i].querySelector('.gc-rooms');
+      if (!b) { continue; }
+      var n = counts[cards[i].getAttribute('data-game')] || 0;
+      b.className = 'badge gc-rooms' + (n ? ' green' : '');
+      b.textContent = n ? (n + ' 桌') : '空闲';
+    }
+  }
+
+  /* ---- create flow: pick the game, size the table, confirm ---- */
+  var createStep = 1;
+
+  function showStep(n) {
+    createStep = n;
+    $('stepPick').hidden = (n !== 1);
+    $('stepTable').hidden = (n !== 2);
+    $('stepConfirm').hidden = (n !== 3);
+    var bar = $('createSteps');
+    if (bar) {
+      for (var i = 0; i < bar.children.length; i++) {
+        bar.children[i].className = (i < n) ? 'on' : '';
+      }
+    }
+    if (n === 3) { fillConfirm(); }
+  }
+
+  function pickedGame() {
+    var sel = $('gameSelect');
+    var opt = sel && sel.selectedOptions[0];
+    if (!opt || !opt.value) { return null; }
+    return opt;
+  }
+
+  function fillConfirm() {
+    var opt = pickedGame();
+    $('cfGame').textContent = opt ? opt.textContent.replace(/（.*$/, '') : '—';
+    $('cfSeats').textContent = $('seatSelect').value ? ($('seatSelect').value + ' 人') : '—';
+    $('cfStake').textContent = $('stakeSelect').value ? ($('stakeSelect').value + ' 分') : '—';
+  }
+
+  /* Tapping a card jumps straight to step 2 with that game already selected:
+   * the pick is the first step, so repeating it in the form would be dead UI. */
+  function pickGame(slug) {
+    var sel = $('gameSelect');
+    if (!sel) { return; }
+    sel.value = slug;
+    fillSeatSelect();
+    var badge = $('createGame');
+    if (badge) {
+      var g = gameById(slug);
+      badge.textContent = g ? g.name : '';
+      badge.className = 'badge gold';
+    }
+    showStep(2);
+    if (S.screen !== 'lobby') { setScreen('lobby'); }
+  }
+
+  function gameById(slug) {
+    for (var i = 0; i < S.games.length; i++) {
+      if (S.games[i].id === slug) { return S.games[i]; }
+    }
+    return null;
+  }
+
   function fillGameSelect() {
     var sel = $('gameSelect');
     sel.innerHTML = '';
@@ -267,6 +487,7 @@
       o.disabled = true;
       sel.appendChild(o);
     }
+    renderGameCards();
     fillSeatSelect();
   }
 
@@ -310,40 +531,60 @@
   function renderLobby(rooms) {
     var list = $('roomList');
     list.innerHTML = '';
+    var joinable = 0;
     rooms.forEach(function (r) {
       if (r.state === 'empty') { return; }
+      var open = (r.state === 'waiting' && (r.humans || 0) + (r.robots || 0) < r.seats);
+      if (open) { joinable++; }
+
       var li = document.createElement('li');
-      li.className = 'room-item';
+      li.className = 'room-item' + (open ? '' : ' busy');
+      li.setAttribute('data-game', r.game);
 
       var info = document.createElement('div');
       info.className = 'info';
       var title = document.createElement('div');
       title.className = 'title';
-      title.textContent = '房间 ' + (r.id + 1) + ' · ' + r.gameName;
+      title.textContent = r.gameName + ' · 房间 ' + (r.id + 1);
       var sub = document.createElement('div');
       sub.className = 'sub';
-      sub.textContent = r.seats + ' 人桌 · 底分 ' + r.stake + ' · 真人 ' +
-                        (r.humans || 0) + ' / 机器人 ' + (r.robots || 0) +
+      sub.textContent = '底分 ' + r.stake + ' · 真人 ' + (r.humans || 0) +
+                        ' / 机器人 ' + (r.robots || 0) +
                         ' · 已打 ' + (r.handsPlayed || 0) + ' 局';
       info.appendChild(title);
       info.appendChild(sub);
+
+      /* Occupancy is the number a player actually looks for, so it is a badge
+       * of its own rather than a phrase buried in the sub line. */
+      var seats = document.createElement('span');
+      seats.className = 'badge' + (open ? ' green' : '');
+      seats.textContent = ((r.humans || 0) + (r.robots || 0)) + '/' + r.seats;
 
       var state = document.createElement('span');
       state.className = 'state' + (r.state === 'playing' ? ' playing' : '');
       state.textContent = stateName(r.state);
 
       var btn = document.createElement('button');
-      btn.className = 'btn ghost';
-      btn.textContent = '加入';
-      btn.disabled = (r.state !== 'waiting');
+      btn.className = 'btn ghost sm';
+      btn.textContent = open ? '加入' : (r.state === 'playing' ? '进行中' : '不可加入');
+      btn.disabled = !open;
       btn.onclick = function () { send({ t: 'join_room', room: r.id }); };
 
       li.appendChild(info);
+      li.appendChild(seats);
       li.appendChild(state);
       li.appendChild(btn);
       list.appendChild(li);
     });
-    $('lobbyEmpty').hidden = list.children.length > 0;
+
+    var empty = $('lobbyEmpty');
+    if (empty) { empty.hidden = list.children.length > 0; }
+    var badge = $('roomsBadge');
+    if (badge) {
+      badge.className = 'badge' + (joinable ? ' green' : '');
+      badge.textContent = joinable ? (joinable + ' 桌可加入') : '暂无可加入';
+    }
+    updateRoomCounts(rooms);
     if (S.screen === 'lobby') { loadLeaderboard(); }
   }
 
@@ -352,20 +593,22 @@
              settled: '已结束', empty: '空闲' }[s] || s;
   }
 
+  /* Rank, name, then the three numbers the server actually keeps for a player:
+   * total score, matches played and wins. Nothing else is invented here. */
   function loadLeaderboard() {
     fetch('/api/leaderboard')
       .then(function (r) { return r.json(); })
       .then(function (rows) {
         var ol = $('leaderboard');
         ol.innerHTML = '';
-        if (!rows || !rows.length) {
+        var has = !!(rows && rows.length);
+        if (!has) {
           var li = document.createElement('li');
-          li.className = 'muted small';
+          li.className = 'empty';
           li.textContent = '还没有战绩';
           ol.appendChild(li);
-          return;
         }
-        rows.slice(0, 8).forEach(function (row) {
+        (rows || []).slice(0, 8).forEach(function (row) {
           var li = document.createElement('li');
           var n = document.createElement('span');
           n.className = 'name';
@@ -377,6 +620,8 @@
           li.appendChild(sc);
           ol.appendChild(li);
         });
+        var empty = $('boardEmpty');
+        if (empty) { empty.hidden = has; }
       })
       .catch(function () {});
   }
@@ -426,40 +671,97 @@
   }
 
   // ----------------------------------------------------------------- room ----
+  /* navigator.clipboard only exists in a secure context, and this client is
+   * served over plain http from the device's LAN address, so the fallback is
+   * the normal path here rather than an afterthought: select the number and
+   * copy it with execCommand, or show it so the player can read it out. */
+  function copyRoomCode() {
+    var code = $('roomCode');
+    var text = code ? code.textContent : '';
+    if (!text || text === '—') { toast('还没有房间号'); return; }
+
+    var done = function () { toast('房间号 ' + text + ' 已复制'); };
+    var selectAndCopy = function () {
+      var range = document.createRange();
+      range.selectNodeContents(code);
+      var sel = window.getSelection();
+      if (!sel) { toast('房间号：' + text); return; }
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      sel.removeAllRanges();
+      if (ok) { done(); } else { toast('房间号：' + text); }
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, selectAndCopy);
+    } else {
+      selectAndCopy();
+    }
+  }
+
   function onRoom(msg) {
     S.room = msg;
     var r = msg.room;
     $('roomTitle').textContent = r.gameName + ' · 房间 ' + (r.id + 1);
     $('roomMeta').textContent = r.seats + ' 人桌 · 底分 ' + r.stake + ' · ' +
                                 stateName(r.state) + ' · 已打 ' + (r.handsPlayed || 0) + ' 局';
+    /* The room number is what a player reads out loud to the person next to
+     * them, so it is shown as the same 1-based number the lobby and the title
+     * use -- never the raw 0-based index. */
+    var code = $('roomCode');
+    if (code) { code.textContent = String(r.id + 1); }
+    /* The felt and the waiting room both carry the ruleset's colour. */
+    setGameTheme(r.game);
 
     var ul = $('seatList');
     ul.innerHTML = '';
+    var you0 = msg.you || {};
     (msg.players || []).forEach(function (p) {
+      var isMe = (p.seat === you0.seat);
       var li = document.createElement('li');
-      li.className = 'seat' + (p.occupied ? '' : ' empty');
-      var n = document.createElement('span');
-      n.className = 'n';
-      n.textContent = (p.seat + 1);
+      li.className = 'seat' + (p.occupied ? '' : ' empty') + (isMe ? ' me' : '');
+      li.setAttribute('data-game', r.game);
+
+      /* A monogram stands in for the avatar: the server has no pictures, and a
+       * coloured circle with the first character stays readable at 24px. */
+      var av = document.createElement('span');
+      av.className = 'av';
+      av.textContent = p.occupied ? (p.name || '?').slice(0, 1) : '+';
+      li.appendChild(av);
+
       var nm = document.createElement('span');
       nm.className = 'nm';
       nm.textContent = p.occupied ? p.name : '空位';
-      li.appendChild(n);
       li.appendChild(nm);
 
       if (p.occupied) {
-        var tags = [];
-        if (p.robot) { tags.push(['机器人', 'robot']); }
-        else if (!p.connected) { tags.push(['掉线', 'off']); }
-        else if (p.ready) { tags.push(['已准备', 'ready']); }
-        else { tags.push(['未准备', '']); }
-        if (r.host === p.seat) { tags.push(['房主', '']); }
-        tags.forEach(function (tv) {
-          var t = document.createElement('span');
-          t.className = 'tag ' + tv[1];
-          t.textContent = tv[0];
-          li.appendChild(t);
-        });
+        if (r.host === p.seat) {
+          var host = document.createElement('span');
+          host.className = 'tag host';
+          host.textContent = '房主';
+          li.appendChild(host);
+        }
+        var t;
+        if (p.robot) {
+          t = document.createElement('span');
+          t.className = 'tag robot';
+          t.textContent = '机器人';
+        } else if (!p.connected) {
+          t = document.createElement('span');
+          t.className = 'tag off';
+          t.textContent = '掉线';
+        } else if (p.ready) {
+          t = document.createElement('span');
+          t.className = 'tag ready';
+          t.textContent = '已准备';
+        } else {
+          t = document.createElement('span');
+          t.className = 'tag';
+          t.textContent = '未准备';
+        }
+        li.appendChild(t);
         var sc = document.createElement('span');
         sc.className = 'tag';
         sc.textContent = (p.score > 0 ? '+' : '') + p.score;
@@ -597,20 +899,34 @@
     var box = $('hand');
     if (!box) { return; }
     var cards = box.children;
-    if (!cards.length) { box.style.removeProperty('--overlap'); return; }
-    box.style.setProperty('--overlap', '0px');
+    /* Both knobs are recomputed from scratch on every frame, so a hand that
+     * shrinks (a card played) gets its full card width back. */
+    box.style.removeProperty('--overlap');
+    box.style.removeProperty('--card-w');
+    if (!cards.length) { return; }
 
     var avail = box.clientWidth - 8;
     var cardW = cards[0].getBoundingClientRect().width || 46;
     if (!avail || !cardW) { return; }
-    var total = cardW * cards.length;
-    if (total <= avail) { box.style.removeProperty('--overlap'); return; }
+    var n = cards.length;
+    if (cardW * n <= avail) { return; }
 
     /* Spread the shortfall over the gaps, but never hide more than 78% of a
      * card: the rank in the top-left corner must stay readable. */
-    var overlap = (total - avail) / (cards.length - 1);
     var cap = cardW * 0.78;
-    box.style.setProperty('--overlap', Math.min(overlap, cap).toFixed(2) + 'px');
+    var need = (cardW * n - avail) / (n - 1);
+    if (need <= cap) {
+      box.style.setProperty('--overlap', need.toFixed(2) + 'px');
+      return;
+    }
+
+    /* Even the deepest overlap cannot fit -- 27 cards on a very narrow phone.
+     * Narrow the cards instead of clipping the outer ones, solving for the
+     * widest card that fits at maximum overlap:
+     *   w * n - (n - 1) * 0.78w <= avail   =>   w <= avail / (0.22n + 0.78) */
+    var w = Math.max(24, avail / (0.22 * n + 0.78));
+    box.style.setProperty('--card-w', w.toFixed(2) + 'px');
+    box.style.setProperty('--overlap', (w * 0.78).toFixed(2) + 'px');
   }
 
   // ------------------------------------------------------------- per game ----
@@ -724,12 +1040,17 @@
            body + '</svg>';
   }
 
+  /* Each of the 27 tile faces is built once and reused: the engraving is a
+   * fixed string per kind, and a full hand plus the discard piles ask for the
+   * same faces on every frame. */
+  var MJ_FACE = {};
+
   function tileEl(kind, small) {
     var t = tileInfo(kind);
     var el = document.createElement('div');
     el.className = 'mtile' + (small ? ' small' : '') +
                    (t.suitNo === 0 ? ' wan' : t.suitNo === 1 ? ' tiao' : ' tong');
-    el.innerHTML = mjFace(kind);
+    el.innerHTML = MJ_FACE[kind] || (MJ_FACE[kind] = mjFace(kind));
     return el;
   }
 
@@ -776,14 +1097,15 @@
   }
 
   /* Where an opponent sits around the felt. Seats are spread evenly on an arc
-   * that runs from the left edge (180°) over the top (90°) to the right edge
-   * (0°), skipping the seat at the bottom, which is the local player. The
-   * thresholds keep 2-player tables on the sides and 3-player tables on
-   * left / top / right instead of stacking everything along the top. */
+   * from the right edge (0°) over the top (90°) to the left edge (180°),
+   * skipping the bottom, which is the local player. `index` counts clockwise
+   * from the local player, and the server advances turns with
+   * `(seat + 1) % seats`, so index 0 -- the 下家 -- has to land on the right
+   * and the 上家 on the left, matching the direction play actually travels. */
   function seatRail(index, total) {
-    var angle = 180 - (index + 1) * 180 / (total + 1);
-    if (angle >= 115) { return 'left'; }
+    var angle = (index + 1) * 180 / (total + 1);
     if (angle <= 65) { return 'right'; }
+    if (angle >= 115) { return 'left'; }
     return 'top';
   }
 
@@ -800,24 +1122,61 @@
     return wrap;
   }
 
+  /* Roles are colour-coded because they change how a hand is read: the
+   * landlord and the banker are on their own side, a Guandan partner is not,
+   * and a Mahjong 定缺 suit is a warning. Shared by the opponent plates and
+   * the local status line so the two never disagree. */
+  function seatRoles(v, seat, me, offline) {
+    var roles = [];
+    if (v.game === 'doudizhu' && v.landlord !== null && v.landlord !== undefined) {
+      var isLord = (v.landlord === seat);
+      roles.push([isLord ? '地主' : '农民', isLord ? 'lord' : 'farm']);
+    }
+    if (v.game === 'guandan' && me >= 0 && (seat & 1) === (me & 1)) {
+      roles.push(['队友', 'mate']);
+    }
+    if (v.game === 'zhajinhua' && v.looked && v.looked[seat]) { roles.push(['已看牌', 'info']); }
+    if (v.game === 'niuniu' && v.banker === seat) { roles.push(['庄', 'lord']); }
+    if (v.game === 'niuniu' && v.bet && v.bet[seat] > 0 && v.banker !== seat) {
+      roles.push(['注 x' + v.bet[seat], 'info']);
+    }
+    if (v.game === 'mahjong' && v.dingque && v.dingque[seat] !== null &&
+        v.dingque[seat] !== undefined) {
+      roles.push(['缺' + suitName(v.dingque[seat]), 'warn']);
+    }
+    if (v.game === 'mahjong' && v.hu && v.hu[seat]) { roles.push(['已胡', 'info']); }
+    /* 欢乐斗地主 明牌: everybody can see who turned their hand face up. */
+    if (v.game === 'doudizhu' && v.shown && v.shown[seat]) { roles.push(['明牌', 'info']); }
+    if (offline) { roles.push(['掉线', 'warn']); }
+    return roles;
+  }
+
   function renderOpponents(v, players, me) {
     var rails = { top: $('seatsTop'), left: $('seatsLeft'), right: $('seatsRight') };
     rails.top.innerHTML = '';
     rails.left.innerHTML = '';
     rails.right.innerHTML = '';
 
-    /* Collect the other seats in seating order, then deal them onto the rails
-     * so the arrangement matches the circle instead of the seat numbering. */
+    /* Collect the other seats clockwise from the local player, then deal them
+     * onto the rails so the arrangement matches the circle. Starting at seat 0
+     * instead would put the next player on the left at a 4-seat table, which
+     * reads as playing in the wrong direction. */
     var others = [];
-    for (var s = 0; s < v.seats; s++) {
-      if (s !== me) { others.push(s); }
+    for (var k = 1; k < v.seats; k++) {
+      others.push(me >= 0 ? (me + k) % v.seats : k);
     }
 
     others.forEach(function (seat, i) {
       var active = v.currentSeat === seat || !!(v.pending && v.pending.seat === seat);
+      var pinfo = players[seat] || {};
+      /* A seat whose owner dropped is not the same as one who folded: the
+       * cards are still there, so it gets its own quiet state instead of the
+       * greyed-out "out" look. */
+      var offline = (pinfo.occupied && !pinfo.connected && !pinfo.robot);
       var d = document.createElement('div');
       d.className = 'opponent' + (active ? ' active' : '') +
-                    (seatOut(v, seat) ? ' out' : '') + (active ? ' turn' : '');
+                    (seatOut(v, seat) ? ' out' : '') +
+                    (offline ? ' offline' : '');
 
       var head = document.createElement('div');
       head.className = 'op-head';
@@ -835,35 +1194,23 @@
       meta.appendChild(nm);
       var cnt = document.createElement('div');
       cnt.className = 'cnt';
-      cnt.textContent = handBox(v, seat);
+      /* The count is the number a player watches, so it leads and the running
+       * score follows it -- both come from the server's player frame. */
+      var score = (typeof pinfo.score === 'number') ? pinfo.score : null;
+      cnt.textContent = handBox(v, seat) +
+        (score === null ? '' : ' · ' + (score > 0 ? '+' : '') + score);
       meta.appendChild(cnt);
       head.appendChild(meta);
       d.appendChild(head);
 
-      var tags = [];
-      if (v.game === 'doudizhu' && v.landlord !== null && v.landlord !== undefined) {
-        if (v.landlord === seat) { tags.push('地主'); }
-        else { tags.push('农民'); }
-      }
-      if (v.game === 'guandan' && me >= 0 && (seat & 1) === (me & 1)) { tags.push('队友'); }
-      if (v.game === 'zhajinhua' && v.looked && v.looked[seat]) { tags.push('已看牌'); }
-      if (v.game === 'niuniu' && v.banker === seat) { tags.push('庄'); }
-      if (v.game === 'niuniu' && v.bet && v.bet[seat] > 0 && v.banker !== seat) {
-        tags.push('注 x' + v.bet[seat]);
-      }
-      if (v.game === 'mahjong' && v.dingque && v.dingque[seat] !== null &&
-          v.dingque[seat] !== undefined) {
-        tags.push('缺' + suitName(v.dingque[seat]));
-      }
-      /* 欢乐斗地主 明牌: everybody can see who turned their hand face up. */
-      if (v.game === 'doudizhu' && v.shown && v.shown[seat]) { tags.push('明牌'); }
-      if (tags.length) {
+      var roles = seatRoles(v, seat, me, offline);
+      if (roles.length) {
         var row = document.createElement('div');
         row.className = 'roles';
-        tags.forEach(function (text) {
+        roles.forEach(function (rv) {
           var t = document.createElement('span');
-          t.className = 'role';
-          t.textContent = text;
+          t.className = 'role ' + rv[1];
+          t.textContent = rv[0];
           row.appendChild(t);
         });
         d.appendChild(row);
@@ -902,6 +1249,9 @@
         d.appendChild(mrow);
       }
 
+      /* Seats are appended in clockwise order; the rails that run against the
+       * flow (right, top) reverse themselves in CSS so the circle reads
+       * correctly without reordering the DOM. */
       rails[seatRail(i, others.length)].appendChild(d);
     });
   }
@@ -927,6 +1277,10 @@
         if (said.length) { info.push(said.join('，')); }
         if (v.bidHigh) { info.push('最高 ' + v.bidHigh + ' 分'); }
       }
+      /* 炸弹 and 王炸 double the whole hand, so the running count belongs next
+       * to the multiplier it is inflating. The server tracks it; showing it
+       * lets a player work out why the pot is suddenly worth 8x. */
+      if (v.bombs > 0) { info.push('炸弹 ' + v.bombs); }
       info.push('倍数 x' + v.multiplier);
     } else if (v.game === 'paodekuai') {
       info.push(v.phase === 'over' ? '结束' : '出牌');
@@ -1083,13 +1437,30 @@
     }
 
     if (v.table && v.table.cards) {
-      v.table.cards.forEach(function (id) { tp.appendChild(cardEl(id, true)); });
+      /* A 炸弹 or 王炸 is the loudest event in the hand, so it gets one flash
+       * when it lands -- not a loop. `lastPlayKey` remembers what is already
+       * on the felt, so a re-render (a countdown tick, a seat repaint) does
+       * not replay it. The round number is part of the key: a new hand can
+       * open with an identical 炸弹, and that one has to flash again. */
+      var bomb = v.table.type === 'bomb' || v.table.type === 'rocket';
+      var playKey = v.game + ':' + v.round + ':' + v.table.type + ':' + v.table.cards.join(',');
+      var fresh = playKey !== S.lastPlayKey;
+      S.lastPlayKey = playKey;
+
+      var row = document.createElement('div');
+      row.className = 'play-cards' + (bomb ? ' bomb' : '') + (bomb && fresh ? ' flash' : '');
+      v.table.cards.forEach(function (id) { row.appendChild(cardEl(id, true)); });
+      tp.appendChild(row);
+
       var who = document.createElement('div');
-      who.className = 'table-info';
+      who.className = 'table-info' + (bomb ? ' bomb-note' : '');
       var ln = players[v.lastPlayer];
-      var word = v.game === 'guandan' ? comboName(v.table.type) : comboName(v.table.type);
-      who.textContent = (ln ? ln.name : '玩家') + ' 出 ' + word;
+      who.textContent = (ln ? ln.name : '玩家') + ' 出 ' + comboName(v.table.type) +
+        (bomb ? ' ×2' : '');
       tp.appendChild(who);
+    } else {
+      /* The felt is empty again (a new trick), so the next bomb must flash. */
+      S.lastPlayKey = '';
     }
   }
 
@@ -1116,9 +1487,25 @@
         return meldName(m) + tileName(m.tile);
       }).join(' ');
     }
-    $('myStatus').textContent = (me >= 0 ? nameOf(players, me) : '') +
-      (hidden ? ' · 牌面未看' : ' · ' + mine.length +
-        (v.game === 'mahjong' ? ' 张' : ' 张')) + extra;
+    /* My own seat needs the same identity the opponents' plates carry, or a
+     * landlord cannot tell at a glance whose side they are on. `seatRoles`
+     * reports 队友 relative to me, which is meaningless about myself, so that
+     * one entry is dropped here. */
+    var status = $('myStatus');
+    status.textContent = '';
+    var myRoles = (me >= 0 ? seatRoles(v, me, me, false) : [])
+      .filter(function (r) { return r[1] !== 'mate'; });
+    myRoles.forEach(function (rv) {
+      var chip = document.createElement('span');
+      chip.className = 'role ' + rv[1];
+      chip.textContent = rv[0];
+      status.appendChild(chip);
+    });
+    var line = document.createElement('span');
+    line.className = 'ms-text';
+    line.textContent = (me >= 0 ? nameOf(players, me) : '') +
+      (hidden ? ' · 牌面未看' : ' · ' + mine.length + ' 张') + extra;
+    status.appendChild(line);
 
     /* Cards are in the DOM now; measure the row and overlap only as much as the
      * current width requires. */
@@ -1489,7 +1876,25 @@
       if (e.key === 'Enter') { $('btnLogin').click(); }
     });
 
-    $('gameSelect').onchange = fillSeatSelect;
+    $('gameSelect').onchange = function () {
+      fillSeatSelect();
+      var g = gameById($('gameSelect').value);
+      var badge = $('createGame');
+      if (badge && g) {
+        badge.textContent = g.name;
+        badge.className = 'badge gold';
+      }
+    };
+
+    /* Step 1 shows the same select the shelf already drives, so "下一步"
+     * simply reads the current value: the two entry points converge here. */
+    $('btnStepPick').onclick = function () {
+      if (!pickedGame()) { toast('暂无可用的游戏'); return; }
+      pickGame($('gameSelect').value);
+    };
+    $('btnStepBack').onclick = function () { showStep(1); };
+    $('btnStepTable').onclick = function () { showStep(3); };
+    $('btnStepConfirmBack').onclick = function () { showStep(2); };
 
     $('btnCreate').onclick = function () {
       var game = $('gameSelect').value;
@@ -1500,6 +1905,9 @@
         seats: +$('seatSelect').value,
         stake: +$('stakeSelect').value
       });
+      /* The server answers with a "room" frame or an "error"; either way the
+       * form must not stay on the confirm step pretending it succeeded. */
+      showStep(1);
     };
 
     $('btnRefreshRooms').onclick = function () { send({ t: 'rooms' }); };
@@ -1508,9 +1916,12 @@
       send({ t: 'leave_room' });
       S.room = null;
       S.view = null;
+      setGameTheme(null);
       setScreen('lobby');
       send({ t: 'rooms' });
     };
+
+    $('btnCopyRoom').onclick = copyRoomCode;
 
     $('btnStart').onclick = function () { send({ t: 'start' }); };
     $('btnVoteYes').onclick = function () { send({ t: 'vote_robots', accept: true }); };
@@ -1524,6 +1935,7 @@
       send({ t: 'leave_room' });
       S.room = null;
       S.view = null;
+      setGameTheme(null);
       setScreen('lobby');
       send({ t: 'rooms' });
     };
@@ -1602,6 +2014,9 @@
   function boot() {
     fillStakes();
     bind();
+    /* The create card opens on step 1; the other two panels ship hidden in the
+     * HTML, so this only has to sync the step bar. */
+    showStep(1);
     $('nameInput').value = S.name;
     /* The countdown runs off the local clock: one frame per turn is not enough
      * to move a bar, so repaint it four times a second while it is visible.
