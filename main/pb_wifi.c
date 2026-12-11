@@ -306,11 +306,28 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     (void)arg;
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_START) {
+            /* The station interface also starts in APSTA when the board has no
+             * credentials, which is exactly the first-boot case: the AP is the
+             * only usable interface. Connecting with an empty SSID fails, and
+             * every retry makes the driver sweep all channels - which drags
+             * the AP off its channel and resets the TCP connections of the
+             * phones already associated with it (the browser then reports
+             * ERR_CONNECTION_CLOSED). Nothing to join, so do not try. */
+            if (!s_cfg.wifi_ssid[0]) {
+                return;
+            }
             esp_wifi_connect();
             set_state(PB_WIFI_CONNECTING);
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
             strcpy(s_ip, "0.0.0.0");
             s_rssi = 0;
+            if (!s_cfg.wifi_ssid[0]) {
+                /* Credentials were cleared while connected: stay on the AP
+                 * rather than retrying a network that no longer exists. */
+                s_retries = 0;
+                set_state(s_ap_started ? PB_WIFI_AP_FALLBACK : PB_WIFI_CONNECTING);
+                return;
+            }
             if (s_retries < MAX_RETRY) {
                 s_retries++;
                 esp_wifi_connect();
